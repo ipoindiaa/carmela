@@ -344,6 +344,18 @@ $partnerFundingDraft = $_SESSION['car_partner_funding_draft'][$id] ?? null;
 unset($_SESSION['car_partner_funding_draft'][$id]);
 $purchaseAmountCorrectionDraft = $_SESSION['car_purchase_amount_correction_draft'][$id] ?? null;
 unset($_SESSION['car_purchase_amount_correction_draft'][$id]);
+$saleEntryId = null;
+if (in_array($car['status'], ['SOLD', 'PENDING_PAYMENT'], true) && Auth::hasEntityAccess('car', 'write')) {
+    $postedSale = $db->fetch(
+        "SELECT id FROM journal_entries WHERE business_id = ? AND car_id = ? AND entry_date = ?
+         AND transaction_type = 'CAR_SALE' AND entry_type_id = ? AND status = 'POSTED' AND is_reversal = 0
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+        [$businessId, $id, $car['sold_date'], systemEntryTypeId('CAR_SALE')]
+    );
+    if ($postedSale && Auth::canAccessTransactionEntry($postedSale['id'], $businessId, 'write')) {
+        $saleEntryId = $postedSale['id'];
+    }
+}
 ?>
 
 <div class="page-header">
@@ -351,6 +363,9 @@ unset($_SESSION['car_purchase_amount_correction_draft'][$id]);
     <div class="page-actions car-detail-actions">
         <a href="account_sheet.php?id=<?= urlencode($id) ?>" class="btn btn-outline btn-sm"><i class="ri-file-list-3-line"></i> કાર હિસાબ પત્રક</a>
         <?php if ($car['status'] !== 'CANCELLED' && Auth::hasEntityAccess('car', 'write')): ?><a href="view.php?id=<?= $car['id'] ?>&amp;edit=1" class="btn btn-outline btn-sm"><i class="ri-edit-line"></i> Edit / Correct</a><?php endif; ?>
+        <?php if ($saleEntryId && get('edit') === '1'): ?>
+            <a href="../transactions/edit.php?id=<?= urlencode($saleEntryId) ?>#corrected_amount" class="btn btn-outline btn-sm"><i class="ri-edit-2-line"></i> Edit Sale Price</a>
+        <?php endif; ?>
         <a href="../reports/change_history.php?entity_type=car&amp;entity_id=<?= $car['id'] ?>" class="btn btn-outline btn-sm"><i class="ri-history-line"></i> History</a>
         <?php if ($car['status'] !== 'CANCELLED' && Auth::hasEntityAccess('car', 'delete')): ?><a href="../delete_record.php?entity_type=car&amp;id=<?= clean($car['id']) ?>" class="btn btn-danger btn-sm"><i class="ri-delete-bin-line"></i> Delete</a><?php endif; ?>
         <?php if ($buyerOutstanding > 0 && !empty($carPending['buyer_party_id'])): ?>
