@@ -2632,14 +2632,14 @@ class AccountingEngine {
         );
     }
 
-    private function getCarSalePendingFromSalePrice(array $car) {
+    private function getCarSalePendingFromSalePrice(array $car, bool $allowCreditBalance = false) {
         $salePrice = round(floatval($car['sale_price'] ?? 0), 2);
         if ($salePrice <= 0) {
             return 0.0;
         }
 
         $saleEntry = $this->db->fetch(
-            "SELECT je.id, je.entry_date, je.created_at
+            "SELECT je.id, je.entry_date, je.created_at, je.corrected_from_id
              FROM journal_entries je
              WHERE je.business_id = ?
                AND je.car_id = ?
@@ -2654,6 +2654,16 @@ class AccountingEngine {
 
         if (!$saleEntry) {
             return 0.0;
+        }
+        $accountingStart = $saleEntry;
+        while (!empty($accountingStart['corrected_from_id'])) {
+            $previous = $this->db->fetch(
+                "SELECT entry_date, created_at, corrected_from_id FROM journal_entries
+                 WHERE id = ? AND business_id = ? AND car_id = ? AND transaction_type = 'CAR_SALE'",
+                [$accountingStart['corrected_from_id'], $this->businessId, $car['id']]
+            );
+            if (!$previous || $previous['entry_date'] !== $saleEntry['entry_date']) break;
+            $accountingStart = $previous;
         }
 
         if (!empty($car['buyer_party_id'])) {
@@ -2690,10 +2700,11 @@ class AccountingEngine {
                         $car['id'],
                         $saleEntry['entry_date'],
                         $saleEntry['entry_date'],
-                        $saleEntry['created_at'],
+                        $accountingStart['created_at'],
                     ]
                 );
-                return round(max(0, floatval($initialOutstanding['total'] ?? 0) - floatval($laterCredits['total'] ?? 0)), 2);
+                $balance = round((float) $initialOutstanding['total'] - (float) $laterCredits['total'], 2);
+                return $allowCreditBalance ? $balance : max(0.0, $balance);
             }
         }
 
@@ -4305,11 +4316,43 @@ class AccountingEngine {
                      ORDER BY entry_date, created_at LIMIT 1",
                     [$this->businessId, $entry['car_id'], $entry['party_id'], $entry['id'], min($date, $entry['entry_date']), $entry['entry_date'], $entry['created_at']]
                 );
-                if ($later) throw new Exception('Review later clearing entry ' . $later['reference_no'] . ' before changing this receipt.');
+                if ($later) throw new Exception($type === 'CAR_SALE'
+                    ? 'Keep the original sale date when clearing entry ' . $later['reference_no'] . ' exists.'
+                    : 'Review later clearing entry ' . $later['reference_no'] . ' before changing this receipt.');
             }
-            if ($type === 'CAR_SALE' && (!$car || ($car['ownership_type'] ?? 'OWNED') !== 'OWNED'
+            if ($type === 'CAR_SALE' && (!$car
                 || $car['buyer_party_id'] !== $entry['party_id'] || $car['sold_date'] !== $entry['entry_date'])) {
-                throw new Exception('Open the active owned-car sale to change its price.');
+                throw new Exception('Open the active car sale to change its price.');
+            }
+            $commissionSale = null;
+            if ($type === 'CAR_SALE' && ($car['ownership_type'] ?? 'OWNED') !== 'OWNED') {
+                $commissionSale = $this->getCommissionSettlement($car['id']);
+                if (!$commissionSale || $commissionSale['sale_entry_id'] !== $entry['id']) {
+                    throw new Exception('The original commission sale terms could not be verified.');
+                }
+            }
+            if ($type === 'CAR_TOKEN_RECEIVED') {
+                $token = $this->db->fetch("SELECT status FROM car_tokens WHERE business_id = ? AND journal_entry_id = ? FOR UPDATE",
+                    [$this->businessId, $entry['id']]);
+                if (($token['status'] ?? '') !== 'OPEN' || ($car['status'] ?? '') !== 'IN_STOCK') {
+                    throw new Exception('Only an unused token for an in-stock car can be corrected here.');
+                }
+            }
+            if ($type === 'DEALER_COMMISSION_PAYMENT' && (!$car || $car['purchase_dealer_party_id'] !== $entry['party_id'])) {
+                throw new Exception('The original dealer must still be linked to this car to correct the payment.');
+            }
+            if ($type === 'EMPLOYEE_ADVANCE') {
+                $employee = $this->db->fetch("SELECT advance_account_id FROM employees WHERE id = ? AND business_id = ? FOR UPDATE",
+                    [$entry['employee_id'], $this->businessId]);
+                if (!$employee || !$employee['advance_account_id']) throw new Exception('The employee advance account could not be verified.');
+                $recoveryEntry = $this->db->fetch(
+                    "SELECT je.reference_no FROM journal_entries je JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                     WHERE je.business_id = ? AND je.status = 'POSTED' AND je.is_reversal = 0
+                       AND je.entry_date >= ? AND jl.account_id = ? AND jl.entry_type = 'CR'
+                     ORDER BY je.entry_date LIMIT 1",
+                    [$this->businessId, min($entry['entry_date'], $date), $employee['advance_account_id']]
+                );
+                if ($recoveryEntry) throw new Exception('Review advance recovery ' . $recoveryEntry['reference_no'] . ' before changing this advance.');
             }
             $salary = null;
             $recovery = null;
@@ -4398,6 +4441,15 @@ class AccountingEngine {
                 [$entry['id'], max(1, (int) $entry['version_no']) + 1, $reason, $replacement, $this->businessId]
             );
             $this->db->query("UPDATE journal_entries SET corrected_by_id = ?, correction_reason = ? WHERE id = ? AND business_id = ?", [$replacement, $reason, $entry['id'], $this->businessId]);
+            if ($type === 'CAR_SALE') {
+                $updatedCar = $this->db->fetch("SELECT * FROM cars WHERE id = ? AND business_id = ?", [$entry['car_id'], $this->businessId]);
+                $pending = $this->getCarSalePendingFromSalePrice($updatedCar, true);
+                if ($pending < 0) {
+                    throw new Exception('The revised sale price is below the payments or credits already applied to this car. Review the excess before saving.');
+                }
+                $this->db->query("UPDATE cars SET status = ? WHERE id = ? AND business_id = ?",
+                    [$pending > 0 ? 'PENDING_PAYMENT' : 'SOLD', $entry['car_id'], $this->businessId]);
+            }
             if (!$voucher) {
                 $this->relinkCorrectedEntry($entry, $replacement, $date, $narration);
             } else {
