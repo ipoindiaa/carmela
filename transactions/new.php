@@ -1190,7 +1190,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         <option value="PAY" <?= post('partner_settlement_direction') === 'PAY' ? 'selected' : '' ?>>Pay profit only</option>
                         <option value="RECEIVE" <?= post('partner_settlement_direction') === 'RECEIVE' ? 'selected' : '' ?>>Receive partner's agreed loss share</option>
                     </select>
-                    <div class="form-hint">Total settlement is limited to available capital plus pending profit. Capital committed to unsold or buyer-pending cars and pending losses stays protected. Profit-only and loss-recovery options remain available.</div>
+                    <div class="form-hint">Sold-car investment becomes available in proportion to buyer payments recorded by the accounting date. Stock funding and pending losses remain reserved.</div>
                 </div>
             </div>
 

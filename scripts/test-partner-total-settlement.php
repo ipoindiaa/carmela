@@ -36,11 +36,22 @@ try {
     } catch (Exception $e) {
         checkTotalSettlement(str_contains($e->getMessage(), 'cannot exceed available'), 'Unsold-car funding cannot be repaid through total settlement');
     }
-    $engine->carSale($carId, 3500000, $date, $cash['id'], '35 lakh sale', 'Test Buyer ' . $suffix, 3500000);
+    $engine->carSale($carId, 3500000, $date, $cash['id'], '35 lakh sale', 'Test Buyer ' . $suffix, 1750000);
     $position = $engine->getPartnerPosition($partnerId);
     checkTotalSettlement($position['capital_balance'] === 1700000.0 && $position['pending_payable'] === 50000.0,
         'The 34 lakh purchase / 35 lakh sale creates 17 lakh capital and 50 thousand partner profit');
     $beforePnl = $engine->getProfitAndLoss($date, $date);
+    try {
+        $engine->partnerSettlement($partnerId, 900001, $date, $cash['id'], 'PAY_TOTAL', 'Above half-collected limit');
+        throw new RuntimeException('Uncollected capital was released');
+    } catch (Exception $e) {
+        checkTotalSettlement(str_contains($e->getMessage(), 'cannot exceed available'), 'Half collection reserves half of partner investment');
+    }
+    $half = $engine->partnerSettlement($partnerId, 900000, $date, $cash['id'], 'PAY_TOTAL', 'Half capital and earned profit');
+    checkTotalSettlement($engine->getPartnerPosition($partnerId)['capital_balance'] === 850000.0, 'Half collection releases half of the capital plus posted profit');
+    $engine->reverseEntry($half, 'Undo proportional settlement');
+    $buyer = $engine->getCarPendingAmounts($carId)['buyer_party_id'];
+    $engine->loanReceived($buyer, 1750000, $date, $cash['id'], 'Collect remaining sale balance', $carId);
     $entryId = $engine->partnerSettlement($partnerId, 1750000, $date, $cash['id'], 'PAY_TOTAL', 'Full investment and profit paid');
     $partner = $db->fetch("SELECT * FROM partners WHERE id = ?", [$partnerId]);
     $lines = $db->fetchAll("SELECT * FROM journal_lines WHERE journal_entry_id = ?", [$entryId]);

@@ -3359,15 +3359,10 @@ class AccountingEngine {
             };
             $capital = max(0, min((float) $position['capital_balance'], $creditBalance($dated[$partner['capital_account_id']] ?? [])));
             $profitBalance = max(0, min((float) $position['current_balance'], $creditBalance($dated[$partner['current_account_id']] ?? [])));
-            $datedCommitment = $this->db->fetch(
-                "SELECT COALESCE(SUM(cp.funding_amount), 0) AS amount FROM car_partnerships cp
-                 JOIN cars c ON c.id = cp.car_id AND c.business_id = cp.business_id
-                 WHERE cp.business_id = ? AND cp.partner_id = ? AND cp.status = 'ACTIVE'
-                   AND c.status <> 'CANCELLED' AND c.purchase_date <= ?
-                   AND (c.sold_date IS NULL OR c.sold_date > ?)",
-                [$this->businessId, $partnerId, $date, $date]
+            $committed = max(
+                $this->getSettlementFundingReserve($partnerId, $date),
+                $this->getSettlementFundingReserve($partnerId, date('Y-m-d'))
             );
-            $committed = max((float) $position['committed_funding'], (float) $datedCommitment['amount']);
             $availableCapital = round(max(0, $capital - $committed - (float) $position['pending_receivable']), 2);
             $eligible = $this->db->fetch(
                 "SELECT COALESCE(SUM(s.outstanding_amount), 0) AS amount
@@ -3383,7 +3378,7 @@ class AccountingEngine {
             if ($amount - $totalAvailable > 0.009) {
                 throw new Exception('Total settlement cannot exceed available investment ' . formatAmount($availableCapital)
                     . ' plus pending profit ' . formatAmount($payable) . ' = ' . formatAmount($totalAvailable)
-                    . '. Funding committed to stock or buyer-pending cars and pending losses remain protected.');
+                    . '. Stock funding, the uncollected share of sold-car funding, and pending losses remain reserved.');
             }
             $profitPaid = round(min($amount, $payable), 2);
             $capitalPaid = round($amount - $profitPaid, 2);
@@ -7306,6 +7301,62 @@ class AccountingEngine {
             return $isCredit ? $amount : -$amount;
         }
         return $isCredit ? -$amount : $amount;
+    }
+
+    private function getSettlementFundingReserve($partnerId, string $date): float {
+        $cars = $this->db->fetchAll(
+            "SELECT c.id, c.status, c.sold_date, c.sale_price, c.sale_commission_amount,
+                    cp.funding_amount, p.account_id AS buyer_account_id
+             FROM car_partnerships cp
+             JOIN cars c ON c.id = cp.car_id AND c.business_id = cp.business_id
+             LEFT JOIN debtors_creditors p ON p.id = c.buyer_party_id AND p.business_id = c.business_id
+             WHERE cp.business_id = ? AND cp.partner_id = ? AND cp.status = 'ACTIVE'
+               AND c.status IN ('IN_STOCK','SOLD','PENDING_PAYMENT') AND c.purchase_date <= ? AND cp.funding_amount > 0",
+            [$this->businessId, $partnerId, $date]
+        );
+        $reserve = 0;
+        foreach ($cars as $car) {
+            $funding = (int) round((float) $car['funding_amount'] * 100);
+            $reserve += $funding;
+            if ($car['status'] === 'IN_STOCK' || !$car['sold_date'] || $car['sold_date'] > $date || !$car['buyer_account_id']) continue;
+            $sale = $this->db->fetch(
+                "SELECT id, created_at, corrected_from_id FROM journal_entries
+                 WHERE business_id = ? AND car_id = ? AND transaction_type = 'CAR_SALE' AND entry_type_id = ?
+                   AND entry_date = ? AND status = 'POSTED' AND is_reversal = 0
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                [$this->businessId, $car['id'], systemEntryTypeId('CAR_SALE'), $car['sold_date']]
+            );
+            $due = round((float) $car['sale_price'] + (float) $car['sale_commission_amount'], 2);
+            if (!$sale || $due <= 0) continue;
+            $start = $sale;
+            while ($start['corrected_from_id']) {
+                $previous = $this->db->fetch(
+                    "SELECT created_at, corrected_from_id FROM journal_entries WHERE business_id = ? AND car_id = ? AND id = ? AND entry_date = ?",
+                    [$this->businessId, $car['id'], $start['corrected_from_id'], $car['sold_date']]
+                );
+                if (!$previous) break;
+                $start = $previous;
+            }
+            $initial = $this->db->fetch(
+                "SELECT COALESCE(SUM(amount), 0) AS amount FROM journal_lines
+                 WHERE journal_entry_id = ? AND account_id = ? AND entry_type = 'DR'",
+                [$sale['id'], $car['buyer_account_id']]
+            );
+            // Only applied receipts count. Excess advances and write-offs do not release capital.
+            $collections = $this->db->fetch(
+                "SELECT COALESCE(SUM(CASE WHEN jl.entry_type = 'CR' THEN jl.amount ELSE -jl.amount END), 0) AS amount
+                 FROM journal_entries je JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                 LEFT JOIN journal_entries orig ON orig.id = je.original_entry_id AND orig.business_id = je.business_id
+                 WHERE je.business_id = ? AND je.car_id = ? AND jl.account_id = ?
+                   AND je.status IN ('POSTED','REVERSED') AND je.entry_date <= ?
+                   AND (je.transaction_type = 'LOAN_RECEIVED' OR orig.transaction_type = 'LOAN_RECEIVED')
+                   AND (je.entry_date > ? OR (je.entry_date = ? AND COALESCE(orig.created_at,je.created_at) >= ?))",
+                [$this->businessId, $car['id'], $car['buyer_account_id'], $date, $car['sold_date'], $car['sold_date'], $start['created_at']]
+            );
+            $collected = max(0.0, min($due, round($due - (float) $initial['amount'] + (float) $collections['amount'], 2)));
+            $reserve -= (int) floor($funding * round($collected * 100) / round($due * 100));
+        }
+        return $reserve / 100;
     }
 
     private function getCommittedPartnerFunding($partnerId) {
