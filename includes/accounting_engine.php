@@ -4492,7 +4492,8 @@ class AccountingEngine {
         }
 
         $reason = trim((string) $reason);
-        $date = trim((string) $date);
+        $date = $entry['transaction_type'] === 'CAR_SALE' && $simpleAmount !== null
+            ? $entry['entry_date'] : trim((string) $date);
         $narration = trim((string) $narration);
         if ($narration === '') {
             $narration = 'Correction - ' . $entry['reference_no'];

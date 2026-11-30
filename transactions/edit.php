@@ -77,6 +77,7 @@ $voucherLines = $isVoucher ? $db->fetchAll(
 ) : [];
 $voucherAmounts = [];
 $canEditAmount = !$isVoucher && $engine->entrySupportsSimpleAmountCorrection($entry, $lines);
+$keepSaleDate = $canEditAmount && $entry['transaction_type'] === 'CAR_SALE';
 $canEditLines = $engine->entrySupportsLineCorrection($entry);
 $formAmount = null;
 $formDate = $entry['entry_date'];
@@ -93,7 +94,7 @@ $formLines = array_map(function ($line) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
-    $formDate = trim((string) post('entry_date'));
+    $formDate = $keepSaleDate ? $entry['entry_date'] : trim((string) post('entry_date'));
     $formNarration = trim((string) post('narration'));
     $formReason = trim((string) post('correction_reason'));
     if ($isVoucher) {
@@ -176,7 +177,8 @@ function renderCorrectionAccountOptions($accounts, $selectedId = '') {
             <div class="form-row">
                 <div class="form-group">
                     <label class="form-label">Entry Date *</label>
-                    <input type="date" name="entry_date" class="form-control" value="<?= clean($formDate) ?>" required>
+                    <input type="date" name="entry_date" class="form-control" value="<?= clean($formDate) ?>" <?= $keepSaleDate ? 'readonly' : '' ?> required>
+                    <?php if ($keepSaleDate): ?><div class="form-hint">Sale price corrections use the original sale date.</div><?php endif; ?>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Reference</label>
