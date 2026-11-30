@@ -16,7 +16,7 @@ $_SESSION = ['user_id' => $user['id'], 'business_id' => $business['id'], 'role' 
     'username' => $user['username'], 'full_name' => $user['full_name'], 'business_name' => $business['name']];
 $engine = new AccountingEngine($business['id'], $user['id']);
 $suffix = strtoupper(substr(str_replace('-', '', Database::uuid()), 0, 8));
-$date = date('Y-m-d');
+$date = date('Y-m-d', strtotime('-1 day'));
 $cash = $db->fetch("SELECT id FROM accounts WHERE business_id = ? AND entity_type = 'CASH' AND is_active = 1 LIMIT 1", [$business['id']]);
 $db->beginTransaction();
 try {
@@ -41,6 +41,20 @@ try {
     checkTotalSettlement($position['capital_balance'] === 1700000.0 && $position['pending_payable'] === 50000.0,
         'The 34 lakh purchase / 35 lakh sale creates 17 lakh capital and 50 thousand partner profit');
     $beforePnl = $engine->getProfitAndLoss($date, $date);
+    $futureCarId = Database::uuid();
+    $futureAccount = $engine->createAccount('LATER-' . $suffix, 'Later funded stock', 'ASSET', 'Inventory', 'CAR', $futureCarId);
+    $db->insert('cars', ['id' => $futureCarId, 'business_id' => $business['id'],
+        'registration_no' => 'GJ99LF' . random_int(1000, 9999), 'purchase_price' => 500000,
+        'purchase_date' => $date, 'status' => 'IN_STOCK', 'account_id' => $futureAccount]);
+    $engine->correctCarPartnerFunding($futureCarId, [
+        ['partner_id' => $partnerId, 'amount' => 500000, 'profit_share_pct' => 0],
+    ], date('Y-m-d'), 'Fund another stock car on a later accounting date');
+    $breakdown = $engine->getPartnerSettlementBreakdown($partnerId, $date);
+    checkTotalSettlement($breakdown['total_investment'] === 1700000.0 && $breakdown['available_investment'] === 850000.0
+        && $breakdown['pending_profit'] === 50000.0 && $breakdown['maximum'] === 900000.0,
+        'Later stock funding does not consume earlier eligible settlement capital');
+    $futureContribution = $db->fetch("SELECT journal_entry_id FROM car_partner_contributions WHERE car_id = ?", [$futureCarId]);
+    $engine->reverseEntry($futureContribution['journal_entry_id'], 'Undo later stock funding fixture');
     try {
         $engine->partnerSettlement($partnerId, 900001, $date, $cash['id'], 'PAY_TOTAL', 'Above half-collected limit');
         throw new RuntimeException('Uncollected capital was released');

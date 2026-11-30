@@ -1191,6 +1191,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         <option value="RECEIVE" <?= post('partner_settlement_direction') === 'RECEIVE' ? 'selected' : '' ?>>Receive partner's agreed loss share</option>
                     </select>
                     <div class="form-hint">Sold-car investment becomes available in proportion to buyer payments recorded by the accounting date. Stock funding and pending losses remain reserved.</div>
+                    <button type="button" class="btn btn-outline btn-sm" id="show-settlement-breakdown">Show Settlement Breakdown</button>
+                    <div id="settlement-breakdown" aria-live="polite"></div>
+                    <script>
+                    (() => {
+                        const output = document.getElementById('settlement-breakdown');
+                        const format = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
+                        const labels = {
+                            total_investment: 'Total Partner Investment',
+                            investment_settled: 'Investment Already Settled',
+                            available_investment: 'Available Investment',
+                            total_profit: 'Total Profit',
+                            profit_settled: 'Profit Already Settled',
+                            pending_profit: 'Pending Profit',
+                            maximum: 'Maximum Allowed Settlement'
+                        };
+                        document.getElementById('show-settlement-breakdown').addEventListener('click', async () => {
+                            const partner = document.getElementById('partner_id');
+                            const date = document.querySelector('[name="entry_date"]');
+                            const params = new URLSearchParams({partner_id: partner.value, date: date.value});
+                            if (!partner.value || !date.value) {
+                                output.textContent = 'Select a partner and an accounting date first.';
+                                return;
+                            }
+                            output.textContent = 'Loading settlement breakdown…';
+                            try {
+                                const response = await fetch('partner_settlement_summary.php?' + params);
+                                if (!response.ok) throw new Error();
+                                const values = await response.json();
+                                if (partner.value !== params.get('partner_id') || date.value !== params.get('date')) {
+                                    output.textContent = 'Selection changed. Refresh the breakdown for the new selection.';
+                                    return;
+                                }
+                                const list = document.createElement('dl');
+                                for (const [key, label] of Object.entries(labels)) {
+                                    const term = document.createElement('dt');
+                                    const value = document.createElement('dd');
+                                    term.textContent = label;
+                                    value.textContent = format.format(values[key]);
+                                    list.append(term, value);
+                                }
+                                output.replaceChildren(list);
+                            } catch {
+                                output.textContent = 'Could not load the breakdown. Try again.';
+                            }
+                        });
+                    })();
+                    </script>
                 </div>
             </div>
 

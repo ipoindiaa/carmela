@@ -3349,32 +3349,10 @@ class AccountingEngine {
                 [$this->businessId, $partner['capital_account_id'], $partner['current_account_id']]);
             $this->db->fetchAll("SELECT id FROM partner_profit_settlements WHERE business_id = ? AND partner_id = ? FOR UPDATE",
                 [$this->businessId, $partnerId]);
-            $position = $this->getPartnerPosition($partnerId);
-            // A backdated payout cannot consume investment or profit that had
-            // not been recorded by that accounting date.
-            $dated = [];
-            foreach ($this->getTrialBalance($date) as $account) $dated[$account['id']] = $account;
-            $creditBalance = static function ($account) {
-                return ($account['balance_type'] ?? 'DR') === 'CR' ? (float) $account['balance_amount'] : -(float) ($account['balance_amount'] ?? 0);
-            };
-            $capital = max(0, min((float) $position['capital_balance'], $creditBalance($dated[$partner['capital_account_id']] ?? [])));
-            $profitBalance = max(0, min((float) $position['current_balance'], $creditBalance($dated[$partner['current_account_id']] ?? [])));
-            $committed = max(
-                $this->getSettlementFundingReserve($partnerId, $date),
-                $this->getSettlementFundingReserve($partnerId, date('Y-m-d'))
-            );
-            $availableCapital = round(max(0, $capital - $committed - (float) $position['pending_receivable']), 2);
-            $eligible = $this->db->fetch(
-                "SELECT COALESCE(SUM(s.outstanding_amount), 0) AS amount
-                 FROM partner_profit_settlements s
-                 LEFT JOIN journal_entries j ON j.id = s.journal_entry_id AND j.business_id = s.business_id
-                 WHERE s.business_id = ? AND s.partner_id = ? AND s.direction = 'PAYABLE'
-                   AND s.status IN ('PENDING','PARTIAL') AND s.settlement_date <= ?
-                   AND COALESCE(j.entry_date, s.settlement_date) <= ?",
-                [$this->businessId, $partnerId, $date, $date]
-            );
-            $payable = round(min((float) $eligible['amount'], $profitBalance), 2);
-            $totalAvailable = round($availableCapital + $payable, 2);
+            $summary = $this->getPartnerSettlementBreakdown($partnerId, $date);
+            $availableCapital = $summary['available_investment'];
+            $payable = $summary['pending_profit'];
+            $totalAvailable = $summary['maximum'];
             if ($amount - $totalAvailable > 0.009) {
                 throw new Exception('Total settlement cannot exceed available investment ' . formatAmount($availableCapital)
                     . ' plus pending profit ' . formatAmount($payable) . ' = ' . formatAmount($totalAvailable)
@@ -7303,16 +7281,79 @@ class AccountingEngine {
         return $isCredit ? -$amount : $amount;
     }
 
+    public function getPartnerSettlementBreakdown($partnerId, string $date): array {
+        $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if (!$parsed || $parsed->format('Y-m-d') !== $date) throw new Exception('Select a valid accounting date.');
+        $partner = $this->db->fetch("SELECT capital_account_id, current_account_id FROM partners WHERE business_id = ? AND id = ? AND is_active = 1", [$this->businessId, $partnerId]);
+        if (!$partner) throw new Exception('Select an active partner.');
+        $position = $this->getPartnerPosition($partnerId);
+        $today = date('Y-m-d');
+        $snapshot = function ($asOf) use ($partner) {
+            $result = [];
+            foreach ($this->getTrialBalance($asOf) as $account) {
+                if (!in_array($account['id'], $partner, true)) continue;
+                $result[$account['id']] = (float) $account['balance_amount'] * ($account['balance_type'] === 'CR' ? 1 : -1);
+            }
+            return $result;
+        };
+        $dated = $snapshot($date);
+        $current = $date === $today ? $dated : $snapshot($today);
+        $reserve = $this->getSettlementFundingReserve($partnerId, $date);
+        $currentReserve = $date === $today ? $reserve : $this->getSettlementFundingReserve($partnerId, $today);
+        $available = round(max(0, min(
+            ($dated[$partner['capital_account_id']] ?? 0) - $reserve,
+            ($current[$partner['capital_account_id']] ?? 0) - $currentReserve,
+            (float) $position['capital_balance'] - $currentReserve
+        ) - (float) $position['pending_receivable']), 2);
+        $profit = $this->db->fetch(
+            "SELECT COALESCE(SUM(s.profit_amount),0) AS total, COALESCE(SUM(s.settled_amount),0) AS settled,
+                    COALESCE(SUM(CASE WHEN s.status IN ('PENDING','PARTIAL') THEN s.outstanding_amount ELSE 0 END),0) AS pending
+             FROM partner_profit_settlements s LEFT JOIN journal_entries j ON j.id = s.journal_entry_id AND j.business_id = s.business_id
+             WHERE s.business_id = ? AND s.partner_id = ? AND s.direction = 'PAYABLE'
+               AND s.status <> 'REVERSED' AND s.settlement_date <= ? AND COALESCE(j.entry_date,s.settlement_date) <= ?",
+            [$this->businessId, $partnerId, $date, $date]
+        );
+        $capital = $this->db->fetch(
+            "SELECT COALESCE(SUM(CASE WHEN l.entry_type = 'CR' THEN l.amount ELSE -l.amount END),0) AS net_capital,
+                    COALESCE(SUM(CASE WHEN COALESCE(orig.transaction_type,j.transaction_type) = 'PARTNER_WITHDRAW'
+                          OR COALESCE(orig.transaction_type,j.transaction_type) = 'PARTNER_SETTLEMENT'
+                          THEN CASE WHEN l.entry_type = 'DR' THEN l.amount ELSE -l.amount END ELSE 0 END),0) AS settled
+             FROM journal_lines l JOIN journal_entries j ON j.id = l.journal_entry_id
+             LEFT JOIN journal_entries orig ON orig.id = j.original_entry_id AND orig.business_id = j.business_id
+             WHERE j.business_id = ? AND l.account_id = ? AND j.entry_date <= ? AND j.status IN ('POSTED','REVERSED')",
+            [$this->businessId, $partner['capital_account_id'], $date]
+        );
+        $pending = round(max(0, min((float) $profit['pending'], (float) $position['current_balance'],
+            $dated[$partner['current_account_id']] ?? 0, $current[$partner['current_account_id']] ?? 0)), 2);
+        return [
+            'total_investment' => (float) $capital['net_capital'] + (float) $capital['settled'],
+            'investment_settled' => (float) $capital['settled'],
+            'available_investment' => $available,
+            'total_profit' => (float) $profit['total'],
+            'profit_settled' => (float) $profit['settled'],
+            'pending_profit' => $pending,
+            'maximum' => round($available + $pending, 2),
+        ];
+    }
+
     private function getSettlementFundingReserve($partnerId, string $date): float {
         $cars = $this->db->fetchAll(
             "SELECT c.id, c.status, c.sold_date, c.sale_price, c.sale_commission_amount,
-                    cp.funding_amount, p.account_id AS buyer_account_id
-             FROM car_partnerships cp
-             JOIN cars c ON c.id = cp.car_id AND c.business_id = cp.business_id
+                    f.amount AS funding_amount, p.account_id AS buyer_account_id
+             FROM cars c
              LEFT JOIN debtors_creditors p ON p.id = c.buyer_party_id AND p.business_id = c.business_id
-             WHERE cp.business_id = ? AND cp.partner_id = ? AND cp.status = 'ACTIVE'
-               AND c.status IN ('IN_STOCK','SOLD','PENDING_PAYMENT') AND c.purchase_date <= ? AND cp.funding_amount > 0",
-            [$this->businessId, $partnerId, $date]
+             JOIN (
+                 SELECT j.car_id, SUM(CASE WHEN l.entry_type = 'CR' THEN l.amount ELSE -l.amount END) AS amount
+                 FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id = j.id
+                 JOIN partners partner ON partner.id = j.partner_id AND partner.business_id = j.business_id AND partner.capital_account_id = l.account_id
+                 LEFT JOIN journal_entries orig ON orig.id = j.original_entry_id AND orig.business_id = j.business_id
+                 WHERE j.business_id = ? AND j.partner_id = ? AND j.entry_date <= ? AND j.status IN ('POSTED','REVERSED')
+                   AND COALESCE(orig.transaction_type,j.transaction_type) = 'PARTNER_INVEST'
+                 GROUP BY j.car_id
+             ) f ON f.car_id = c.id
+             WHERE c.business_id = ? AND c.status IN ('IN_STOCK','SOLD','PENDING_PAYMENT')
+               AND c.purchase_date <= ? AND f.amount > 0",
+            [$this->businessId, $partnerId, $date, $this->businessId, $date]
         );
         $reserve = 0;
         foreach ($cars as $car) {
