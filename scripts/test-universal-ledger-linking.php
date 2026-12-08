@@ -33,6 +33,13 @@ $_SESSION = [
 $engine = new AccountingEngine($business['id'], $user['id']);
 $suffix = strtoupper(substr(str_replace('-', '', Database::uuid()), 0, 7));
 $date = date('Y-m-d');
+$reportBaseline = $engine->getProfitAndLoss($date, $date);
+$reportDelta = static function (array $report, string $key) use ($reportBaseline): float {
+    return round((float) $report[$key] - (float) $reportBaseline[$key], 2);
+};
+$cogsAmount = static fn(array $report): float => (float) array_sum(array_column(array_filter(
+    $report['expenses'], static fn(array $row): bool => ($row['code'] ?? '') === 'COGS'
+), 'amount'));
 
 $db->beginTransaction();
 try {
@@ -115,7 +122,8 @@ try {
     $finalPurchasePending = $engine->getCarPendingAmounts($carId);
     assertUll($finalPurchasePending['purchase_pending'] < 0.01, 'Final purchase balance payment clears the bought car payable');
 
-    $dealerPaymentId = $engine->payPurchaseDealerCommission($carId, 10000, $date, $cash['id'], 'ULL final dealer commission payment');
+    $dealerPaymentId = $engine->payPurchaseDealerCommission($carId, 8000, $date, $cash['id'], 'ULL dealer commission payment');
+    $dealerPaymentId = $engine->correctEntry($dealerPaymentId, $date, 'ULL corrected dealer payment', [], '', 10000);
     $finalDealerPending = $engine->getCarPendingAmounts($carId);
     $dealerPayment = $db->fetch("SELECT car_id, party_id FROM journal_entries WHERE id = ?", [$dealerPaymentId]);
     $costAfterDealerCommission = $engine->getCarProfitability($carId);
@@ -317,14 +325,17 @@ try {
     assertUll($engine->getCarPendingAmounts($carId)['sale_pending'] === 25000.0, 'Editing a receipt recalculates the car balance');
     assertUll($engine->getProfitAndLoss($date, $date) === $pnl, 'Editing a receipt leaves profit unchanged');
     $engine->reverseEntry($correctedReceipt, 'Undo test receipt');
-    $saleId = $engine->correctEntry($saleId, $date, 'Correct sale price', [], '', 580000);
-    assertUll($engine->getCarPendingAmounts($carId)['sale_pending'] === 380000.0, 'Sale price correction preserves the original receipt and recalculates the buyer balance');
+    $laterClearing = $engine->loanReceived($buyerId, 375000, $date, $cash['id'], 'Clear sale before price correction', $carId);
+    $db->query("UPDATE journal_entries SET created_at = DATE_ADD(created_at, INTERVAL 1 SECOND) WHERE id = ?", [$laterClearing]);
+    $saleId = $engine->correctEntry($saleId, date('Y-m-d', strtotime($date . ' +1 day')), 'Correct sale price', [], '', 580000);
+    assertUll($engine->getCarPendingAmounts($carId)['sale_pending'] === 5000.0, 'Sale price correction retains later same-day clearing');
     $saleId = $engine->correctEntry($saleId, $date, 'Restore sale price', [], '', 575000);
-    $cogs = array_values(array_filter($pnl['expenses'], static fn($row) => ($row['code'] ?? '') === 'COGS'));
-    assertUll(count($cogs) === 1 && floatval($cogs[0]['amount']) === 465000.0, 'Profit and Loss includes the purchase price plus dealer commission as Cost of Cars Sold');
-    assertUll(abs(floatval($pnl['net_profit']) - 110000.0) < 0.01, 'Profit and Loss reports sale revenue less the complete car cost');
-    assertUll($pnl['partner_profit'] === 50000.0 && $pnl['tiranga_profit'] === 60000.0
-        && count($pnl['partner_shares']) === 1 && $pnl['partner_shares'][0]['id'] === $profitPartnerId,
+    assertUll($engine->getCarPendingAmounts($carId)['sale_pending'] === 0.0, 'Repeated sale correction preserves the clearing balance');
+    $engine->reverseEntry($laterClearing, 'Undo later clearing fixture');
+    assertUll(round($cogsAmount($pnl) - $cogsAmount($reportBaseline), 2) === 465000.0, 'Profit and Loss includes the purchase price plus dealer commission as Cost of Cars Sold');
+    assertUll($reportDelta($pnl, 'net_profit') === 110000.0, 'Profit and Loss reports sale revenue less the complete car cost');
+    assertUll($reportDelta($pnl, 'partner_profit') === 50000.0 && $reportDelta($pnl, 'tiranga_profit') === 60000.0
+        && in_array($profitPartnerId, array_column($pnl['partner_shares'], 'id'), true),
         'Profit views reconcile the posted partner share to combined profit and Tiranga retained profit');
     try {
         $engine->correctCarPartnerFunding($carId, [
@@ -338,20 +349,38 @@ try {
         ['partner_id' => $profitPartnerId, 'amount' => 0, 'profit_share_pct' => 25],
     ], $date, 'ULL correct profit share after sale posting');
     $correctedPnl = $engine->getProfitAndLoss($date, $date);
-    assertUll($correctedPnl['net_profit'] === 110000.0 && $correctedPnl['partner_profit'] === 31250.0
-        && $correctedPnl['tiranga_profit'] === 78750.0, 'Correcting sold-car partner terms replaces the allocation without changing the sale or car cost');
+    assertUll($reportDelta($correctedPnl, 'net_profit') === 110000.0 && $reportDelta($correctedPnl, 'partner_profit') === 31250.0
+        && $reportDelta($correctedPnl, 'tiranga_profit') === 78750.0, 'Correcting sold-car partner terms replaces the allocation without changing the sale or car cost');
 
+    $buyerPendingBeforeCostCorrection = $engine->getCarPendingAmounts($carId)['sale_pending'];
+    $inventoryBeforeCostCorrection = $db->fetch("SELECT current_balance FROM accounts WHERE id = ?", [$carAccountId]);
+    $cashBeforeCostCorrection = $db->fetch("SELECT current_balance FROM accounts WHERE id = ?", [$cash['id']]);
+    $priceCorrection = $engine->correctCarPurchaseAmount($carId, 455000, $date, 'Correct sold-car purchase cost');
+    $correctedCar = $engine->getCarProfitability($carId);
+    $costCorrectionPnl = $engine->getProfitAndLoss($date, $date);
+    assertUll((float) $correctedCar['total_cost'] === 470000.0 && $reportDelta($costCorrectionPnl, 'net_profit') === 105000.0
+        && $reportDelta($costCorrectionPnl, 'partner_profit') === 30000.0, 'Sold purchase correction updates COGS, car cost and unsettled partner profit');
+    assertUll($engine->getCarPendingAmounts($carId)['sale_pending'] === $buyerPendingBeforeCostCorrection
+        && $db->fetch("SELECT current_balance FROM accounts WHERE id = ?", [$carAccountId]) === $inventoryBeforeCostCorrection,
+        'Sold purchase correction preserves buyer pending and closed inventory');
+    $sellerCorrection = $db->fetch(
+        "SELECT jl.amount, jl.entry_type FROM journal_lines jl JOIN debtors_creditors p ON p.account_id = jl.account_id
+         WHERE p.id = ? AND jl.journal_entry_id = ?",
+        [$car['seller_party_id'], $priceCorrection]
+    );
+    assertUll((float) $sellerCorrection['amount'] === 5000.0 && $sellerCorrection['entry_type'] === 'CR'
+        && $db->fetch("SELECT current_balance FROM accounts WHERE id = ?", [$cash['id']]) === $cashBeforeCostCorrection,
+        'Sold purchase correction updates the seller ledger without moving cash');
     $engine->reverseEntry($saleId, 'ULL regression reversal', $date);
     $reversedPnl = $engine->getProfitAndLoss($date, $date);
-    $reversedCogs = array_values(array_filter($reversedPnl['expenses'], static fn($row) => ($row['code'] ?? '') === 'COGS'));
-    assertUll(empty($reversedCogs) && abs(floatval($reversedPnl['net_profit'])) < 0.01, 'Reversing the sale also removes its Cost of Cars Sold from Profit and Loss');
-    assertUll($reversedPnl['partner_profit'] === 0.0 && $reversedPnl['tiranga_profit'] === 0.0
-        && empty($reversedPnl['partner_shares']), 'Reversing the sale also reverses the recorded partner allocation in all views');
+    assertUll(round($cogsAmount($reversedPnl) - $cogsAmount($reportBaseline), 2) === 0.0 && $reportDelta($reversedPnl, 'net_profit') === 0.0, 'Reversing the sale also removes its Cost of Cars Sold from Profit and Loss');
+    assertUll($reportDelta($reversedPnl, 'partner_profit') === 0.0 && $reportDelta($reversedPnl, 'tiranga_profit') === 0.0
+        && !in_array($profitPartnerId, array_column($reversedPnl['partner_shares'], 'id'), true), 'Reversing the sale also reverses the recorded partner allocation in all views');
 
     $engine->carSale($carId, 400000, $date, $cash['id'], 'ULL sale at a shared loss', 'ULL Loss Buyer ' . $suffix, 400000);
     $lossPnl = $engine->getProfitAndLoss($date, $date);
-    assertUll($lossPnl['net_profit'] === -65000.0 && $lossPnl['partner_profit'] === -12500.0
-        && $lossPnl['tiranga_profit'] === -52500.0, 'A partner loss reduces Tiranga’s share of the combined loss');
+    assertUll($reportDelta($lossPnl, 'net_profit') === -70000.0 && $reportDelta($lossPnl, 'partner_profit') === -13750.0
+        && $reportDelta($lossPnl, 'tiranga_profit') === -56250.0, 'Resale uses corrected inventory cost and partner loss');
 
     $unfundedCar = Database::uuid();
     $unfundedAccount = $engine->createAccount('UF-' . $suffix, 'Unfunded car inventory', 'ASSET', 'Inventory', 'CAR', $unfundedCar);
@@ -369,6 +398,14 @@ try {
         ['partner_id' => $profitPartnerId, 'amount' => 499999.99, 'profit_share_pct' => 50],
     ], $date, 'Correct funding by one paisa');
     assertUll($engine->getCarTotalCost($unfundedCar) === 499999.99, 'Funding decrease remains balanced to the paisa');
+    $fundingOnly = $engine->getCarProfitability($unfundedCar);
+    assertUll((float) $fundingOnly['total_expenses'] === 0.0 && (float) $fundingOnly['total_cost'] === 0.0,
+        'Saved and edited partner funding alone is excluded from expenses and deal cost');
+    $engine->carExpense($unfundedCar, 1950, $date, $cash['id'], 'Actual repair expense');
+    $withRepair = $engine->getCarProfitability($unfundedCar);
+    assertUll((float) $withRepair['total_expenses'] === 1950.0 && (float) $withRepair['total_cost'] === 1950.0,
+        'Actual repairs remain in expenses and deal cost after funding corrections');
+
 
     $db->rollBack();
     echo "Universal ledger linking regression checks completed and test data rolled back.\n";

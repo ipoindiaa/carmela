@@ -161,14 +161,14 @@ try {
     $carProfitability = $engine->getCarProfitability($carId);
     assertPartnerCapital(
         count($profitSettlements) === 2
-            && abs(floatval($settlementByPartner[$mainPartnerId]['outstanding_amount'] ?? 0) - 11250) < 0.01
-            && abs(floatval($settlementByPartner[$carWisePartnerId]['outstanding_amount'] ?? 0) - 33750) < 0.01,
+            && abs(floatval($settlementByPartner[$mainPartnerId]['outstanding_amount'] ?? 0) - 12500) < 0.01
+            && abs(floatval($settlementByPartner[$carWisePartnerId]['outstanding_amount'] ?? 0) - 37500) < 0.01,
         'Manual car profit shares, not funding percentages, create the correct partner profit payables'
     );
     assertPartnerCapital(
-        abs(floatval($carProfitability['partner_profit_pool'] ?? 0) - 45000) < 0.01
-            && abs(floatval($carProfitability['profit'] ?? 0) - 47380) < 0.01,
-        'Partner pool excludes deal expenses and sale commission while net business profit includes them'
+        abs(floatval($carProfitability['partner_profit_pool'] ?? 0) - 50000) < 0.01
+            && abs(floatval($carProfitability['profit'] ?? 0) - 52380) < 0.01,
+        'Funding corrections do not change the agreed purchase price used for the partner pool'
     );
 
     $withdrawalBlockedForProfit = false;
@@ -179,8 +179,8 @@ try {
     }
     assertPartnerCapital($withdrawalBlockedForProfit, 'Partner profit cannot be paid through a capital withdrawal');
 
-    $engine->partnerSettlement($mainPartnerId, 11250, date('Y-m-d'), $cash['id'], 'PAY', 'Settle main partner profit');
-    $engine->partnerSettlement($carWisePartnerId, 33750, date('Y-m-d'), $cash['id'], 'PAY', 'Settle car-wise partner profit');
+    $engine->partnerSettlement($mainPartnerId, 12500, date('Y-m-d'), $cash['id'], 'PAY', 'Settle main partner profit');
+    $engine->partnerSettlement($carWisePartnerId, 37500, date('Y-m-d'), $cash['id'], 'PAY', 'Settle car-wise partner profit');
     $mainPosition = $engine->getPartnerPosition($mainPartnerId);
     $carWisePosition = $engine->getPartnerPosition($carWisePartnerId);
     assertPartnerCapital(

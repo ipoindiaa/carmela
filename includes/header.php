@@ -205,9 +205,13 @@ $polishCssVersion = @filemtime(__DIR__ . '/../assets/css/ui-polish.css') ?: APP_
                 </a>
                 <?php endif; ?>
                 <?php if (!isClientHiddenBook('outstanding_summary') && Auth::hasBookAccess('outstanding_summary', 'read')): ?>
-                <a href="<?= APP_URL ?>reports/outstanding_summary.php" class="nav-link <?= $currentPage === 'outstanding_summary' ? 'active' : '' ?>">
+                <a href="<?= APP_URL ?>reports/outstanding_summary.php" class="nav-link <?= $currentPage === 'outstanding_summary' && ($_GET['view'] ?? '') !== 'car_receivables' ? 'active' : '' ?>">
                     <span class="nav-icon"><i class="ri-survey-line"></i></span>
-                    Outstanding Summary
+                    Recovery (Ughrani)
+                </a>
+                <a href="<?= APP_URL ?>reports/outstanding_summary.php?view=car_receivables" class="nav-link <?= $currentPage === 'outstanding_summary' && ($_GET['view'] ?? '') === 'car_receivables' ? 'active' : '' ?>">
+                    <span class="nav-icon"><i class="ri-car-line"></i></span>
+                    Car-wise Receivables
                 </a>
                 <?php endif; ?>
                 <?php if (!isClientHiddenBook('jv_register') && Auth::hasBookAccess('jv_register', 'read')): ?>

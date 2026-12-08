@@ -9,6 +9,10 @@ $businessId = Auth::user('business_id');
 $engine = new AccountingEngine($businessId, Auth::user('user_id'));
 $asOnDate = get('as_on', date('Y-m-d'));
 $bs = $engine->getBalanceSheet($asOnDate);
+$assetsLessCapital = round((float) $bs['total_assets'] - (float) $bs['total_equity'], 2);
+$liabilitiesAndCapital = round((float) $bs['total_liabilities'] + (float) $bs['total_equity'], 2);
+$balanceDifference = round((float) $bs['total_assets'] - $liabilitiesAndCapital, 2);
+$formatDifference = static fn(float $amount): string => ($amount < 0 ? '−' : ($amount > 0 ? '+' : '')) . APP_CURRENCY . number_format(abs($amount), 2);
 $inventorySignedTotal = 0.0;
 $balanceSheetAssets = [];
 foreach ($bs['ASSET'] as $asset) {
@@ -91,11 +95,11 @@ if (get('export') === 'excel') {
         $total = round(floatval($bs[$totalKey] ?? 0), 2);
         $writeCsvRow($output, [$sectionLabel, '', $totalLabel, '', $sectionCode === 'ASSET' ? $total : 0, $sectionCode === 'ASSET' ? 0 : $total]);
     }
-    $liabilitiesAndCapital = round(floatval($bs['total_liabilities']) + floatval($bs['total_equity']), 2);
     $writeCsvRow($output, []);
     $writeCsvRow($output, ['Balance Check', '', 'Total Assets', '', round(floatval($bs['total_assets']), 2), 0]);
+    $writeCsvRow($output, ['Balance Check', '', 'Difference (Assets − Capital)', '', $assetsLessCapital, 0]);
     $writeCsvRow($output, ['Balance Check', '', 'Liabilities + Capital', '', 0, $liabilitiesAndCapital]);
-    $writeCsvRow($output, ['Balance Check', '', 'Difference (Assets − Liabilities and Capital)', '', round(floatval($bs['total_assets']) - $liabilitiesAndCapital, 2), 0]);
+    $writeCsvRow($output, ['Balance Check', '', 'Difference (Assets − Liabilities and Capital)', '', $balanceDifference, 0]);
     fclose($output);
     exit;
 }
@@ -216,8 +220,9 @@ if (get('export') === 'excel') {
 <div class="card">
     <div class="card-body accounting-equation">
         <div><div class="text-muted">Total Assets</div><strong class="text-blue"><?= formatAmount($bs['total_assets']) ?></strong></div>
-        <div class="accounting-equation-sign" aria-hidden="true">=</div>
-        <div><div class="text-muted">Liabilities + Capital</div><strong class="text-purple"><?= formatAmount($bs['total_liabilities'] + $bs['total_equity']) ?></strong></div>
+        <div><div class="text-muted">Total Capital</div><strong class="text-purple"><?= formatAmount($bs['total_equity']) ?></strong></div>
+        <div><div class="text-muted">Difference: Assets − Capital</div><strong><?= clean($formatDifference($assetsLessCapital)) ?></strong></div>
+        <div><div class="text-muted">Balance Check: Assets − (Liabilities + Capital)</div><strong><?= clean($formatDifference($balanceDifference)) ?></strong></div>
     </div>
 </div>
 </div>

@@ -37,12 +37,6 @@ $paymentAccountIds = array_values(array_filter(array_map(
     static fn($account) => $account['id'] ?? null,
     $paymentAccounts
 )));
-$availableSellers = $db->fetchAll(
-    "SELECT id, name, type, phone FROM debtors_creditors
-     WHERE business_id = ? AND is_active = 1 AND type IN ('SELLER', 'CREDITOR')
-     ORDER BY name ASC",
-    [$businessId]
-);
 $historicalPaymentAccounts = !$sellerParty ? $db->fetchAll(
     "SELECT a.id, a.name, a.code, a.entity_type, COALESCE(SUM(jl.amount), 0) AS recorded_amount
      FROM journal_entries je
@@ -70,39 +64,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new Exception('Deleted cars are read-only. Their history remains available.');
         }
         $action = post('action');
-        if ($action === 'pay_unlinked_payment_based_purchase') {
-            if (!$isPaymentBasedPurchase) {
-                throw new Exception('This payment action is available only for a payment-based purchase amount.');
-            }
-            if (!in_array(post('payment_account'), $paymentAccountIds, true)) {
-                throw new Exception('Select an accessible cash or bank account.');
-            }
-            $selectedSellerId = trim((string) post('seller_party_id'));
-            $newSellerName = trim((string) post('new_seller_name'));
-            if ($selectedSellerId !== '' && $newSellerName !== '') {
-                throw new Exception('Choose an existing vehicle owner or add a new one, not both.');
-            }
-            if ($selectedSellerId === '' && $newSellerName === '') {
-                throw new Exception('Select or add the vehicle owner before recording a purchase payment.');
-            }
-            if ($selectedSellerId !== '') {
-                $seller = $engine->getVehicleOwnerParty($selectedSellerId);
-            } else {
-                Auth::requireEntityAccess('party', 'write');
-                $sellerId = $engine->getOrCreateParty($newSellerName, 'SELLER', post('new_seller_phone'));
-                $seller = $engine->getVehicleOwnerParty($sellerId);
-            }
-            $entryId = $engine->loanRepaid(
-                $seller['id'],
-                parseDecimalInput(post('amount')),
-                post('payment_date'),
-                post('payment_account'),
-                post('narration'),
-                $carId
-            );
-            setFlash('success', 'Purchase payment recorded and vehicle owner linked for ' . formatRegistrationNo($car['registration_no']) . '. Entry: ' . $entryId);
-            redirect('purchase_payment.php?id=' . urlencode($carId));
-        }
         if ($action === 'repair_purchase_record') {
             if ($sellerParty) {
                 throw new Exception('This car already has a seller link. Use the normal purchase-payment form.');
@@ -114,24 +75,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('Select the original cash or bank account that was incorrectly reduced.');
             }
 
-            $selectedSellerId = trim((string) post('seller_party_id'));
-            $newSellerName = trim((string) post('new_seller_name'));
-            if ($selectedSellerId !== '' && $newSellerName !== '') {
-                throw new Exception('Choose an existing seller or enter a new seller, not both.');
-            }
-            if ($selectedSellerId === '') {
-                Auth::requireEntityAccess('party', 'write');
-            }
-
             $entryId = $engine->repairHistoricalCarPurchasePayment(
                 $carId,
-                $selectedSellerId,
+                null,
                 parseDecimalInput(post('amount_still_payable')),
                 post('original_payment_account'),
                 post('correction_date'),
-                post('correction_reason'),
-                $newSellerName,
-                post('new_seller_phone')
+                post('correction_reason')
             );
             setFlash('success', 'Purchase record repaired for ' . formatRegistrationNo($car['registration_no']) . '. Seller payable created. Entry: ' . $entryId);
             redirect('purchase_payment.php?id=' . urlencode($carId));
@@ -139,20 +89,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action !== 'pay_purchase_balance') {
             throw new Exception('Unknown purchase payment action.');
         }
-        if (!$sellerParty) {
-            throw new Exception('This bought car has no linked seller. Use Fix Historical Purchase Record before recording a purchase payment.');
-        }
         if (!in_array(post('payment_account'), $paymentAccountIds, true)) {
             throw new Exception('Select an accessible cash or bank account.');
         }
 
-        $entryId = $engine->loanRepaid(
-            $sellerParty['id'],
+        $entryId = $engine->payCarPurchaseByRegistration(
+            $carId,
             parseDecimalInput(post('amount')),
             post('payment_date'),
             post('payment_account'),
-            post('narration'),
-            $carId
+            post('narration')
         );
         setFlash('success', 'Purchase payment recorded for ' . formatRegistrationNo($car['registration_no']) . '. Entry: ' . $entryId);
         redirect('purchase_payment.php?id=' . urlencode($carId));
@@ -164,15 +110,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $carPending = $engine->getCarPendingAmounts($carId);
 $purchasePending = max(0, (float) ($carPending['purchase_pending'] ?? 0));
-$paymentTotalRow = $sellerParty ? $db->fetch(
-    "SELECT COALESCE(SUM(jl.amount), 0) AS payment_total
+$paymentTotalRow = $db->fetch(
+    "SELECT COALESCE(SUM(CASE
+         WHEN je.transaction_type = 'PURCHASE_PAYMENT_REPAIR' AND jl.entry_type = 'DR' THEN -jl.amount
+         WHEN je.transaction_type <> 'PURCHASE_PAYMENT_REPAIR' AND jl.entry_type = 'CR' THEN jl.amount
+         ELSE 0 END), 0) AS payment_total
      FROM journal_entries je
      JOIN journal_lines jl ON jl.journal_entry_id = je.id
+     JOIN accounts a ON a.id = jl.account_id AND a.business_id = je.business_id
      WHERE je.business_id = ? AND je.status = 'POSTED' AND je.car_id = ?
-       AND jl.account_id = ? AND jl.entry_type = 'DR'
-       AND je.transaction_type IN ('CAR_PURCHASE', 'PURCHASE_PAYMENT_REPAIR', 'LOAN_REPAID')",
-    [$businessId, $carId, $sellerParty['account_id']]
-) : null;
+       AND je.is_reversal = 0 AND a.entity_type IN ('CASH', 'BANK')
+       AND (je.transaction_type IN ('CAR_PURCHASE', 'PURCHASE_PAYMENT_REPAIR')
+            OR (je.transaction_type = 'LOAN_REPAID' AND je.party_id = ?))",
+    [$businessId, $carId, $sellerParty['id'] ?? null]
+);
 $paidToSeller = (float) ($paymentTotalRow['payment_total'] ?? 0);
 $partnerFundingRow = $db->fetch(
     "SELECT COALESCE(SUM(funding_amount), 0) AS total FROM car_partnerships WHERE business_id = ? AND car_id = ? AND status = 'ACTIVE'",
@@ -182,7 +133,7 @@ $sellerPurchaseAmount = round(max(0, floatval($car['purchase_price']) - floatval
 $sellerRefundDue = round(max(0, $paidToSeller - $sellerPurchaseAmount), 2);
 
 $paymentHistory = $sellerParty ? $db->fetchAll(
-    "SELECT je.id, je.entry_date, je.created_at, je.reference_no, je.transaction_type, je.narration,
+    "SELECT je.id, je.entry_date, je.created_at, je.reference_no, je.transaction_type, je.narration, je.status,
             seller_line.amount, seller_line.entry_type, payment_account.name AS payment_account_name,
             payment_account.code AS payment_account_code
      FROM journal_entries je
@@ -201,6 +152,20 @@ $paymentHistory = $sellerParty ? $db->fetchAll(
      ORDER BY je.entry_date ASC, je.created_at ASC",
     [$sellerParty['account_id'], $businessId, $businessId, $carId]
 ) : [];
+$directPurchasePayments = $db->fetchAll(
+    "SELECT je.id, je.entry_date, je.created_at, je.reference_no, je.transaction_type,
+            je.narration, je.status, jl.amount, 'DR' AS entry_type, a.name AS payment_account_name,
+            a.code AS payment_account_code
+     FROM journal_entries je
+     JOIN journal_lines jl ON jl.journal_entry_id = je.id AND jl.entry_type = 'CR'
+     JOIN accounts a ON a.id = jl.account_id AND a.business_id = je.business_id
+     WHERE je.business_id = ? AND je.car_id = ? AND je.status IN ('POSTED', 'REVERSED')
+       AND je.transaction_type = 'CAR_PURCHASE' AND je.party_id IS NULL
+       AND a.entity_type IN ('CASH', 'BANK')",
+    [$businessId, $carId]
+);
+$paymentHistory = array_merge($paymentHistory, $directPurchasePayments);
+usort($paymentHistory, static fn($a, $b) => [$a['entry_date'], $a['created_at'], $a['id']] <=> [$b['entry_date'], $b['created_at'], $b['id']]);
 
 $pageTitle = 'Purchase Payments';
 $pageIcon = '<i class="ri-hand-coin-line"></i>';
@@ -212,24 +177,19 @@ require_once __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1><i class="ri-hand-coin-line"></i> Purchase Payments</h1>
-        <p class="page-subtitle"><?= clean(formatRegistrationNo($car['registration_no'])) ?><?= $sellerParty ? ' · Seller: ' . clean($sellerParty['name']) : '' ?></p>
+        <p class="page-subtitle"><?= clean(formatRegistrationNo($car['registration_no'])) ?></p>
     </div>
     <div class="page-actions"><a href="view.php?id=<?= clean($carId) ?>" class="btn btn-outline btn-sm"><i class="ri-arrow-left-line"></i> Back to Car</a></div>
 </div>
 
 <?php if (!$sellerParty): ?>
 <?php if ($isPaymentBasedPurchase && $car['status'] !== 'CANCELLED' && Auth::hasEntityAccess('car', 'write')): ?>
-<div class="alert alert-info"><i class="ri-information-line"></i><div><strong>Link the owner with the first payment.</strong><span>This car has no fixed purchase price. Select or add the vehicle owner, then record the amount actually paid; it becomes this car’s purchase amount.</span></div></div>
-<form method="POST" class="card purchase-payment-form" data-confirm-submit="Link this owner and record the car purchase payment?">
+<div class="alert alert-info"><i class="ri-information-line"></i><div><strong>Record payment by vehicle registration.</strong><span>The payment is added to this car’s purchase amount.</span></div></div>
+<form method="POST" class="card purchase-payment-form" data-confirm-submit="Record the car purchase payment?">
     <?= csrfField() ?>
-    <input type="hidden" name="action" value="pay_unlinked_payment_based_purchase">
-    <div class="card-header"><div><h3><i class="ri-hand-coin-line"></i> Add First Purchase Payment</h3><div class="card-header-note">The owner, car, payment account and purchase amount are all linked automatically.</div></div></div>
+    <input type="hidden" name="action" value="pay_purchase_balance">
+    <div class="card-header"><div><h3><i class="ri-hand-coin-line"></i> Add Purchase Payment</h3><div class="card-header-note">This payment is linked to the vehicle registration.</div></div></div>
     <div class="card-body">
-        <div class="form-row-3">
-            <div class="form-group"><label class="form-label" for="seller_party_id">Existing Vehicle Owner</label><select id="seller_party_id" name="seller_party_id" class="form-control searchable-select"><option value="">Add a new owner below</option><?php foreach ($availableSellers as $seller): ?><option value="<?= clean($seller['id']) ?>"><?= clean($seller['name']) ?> · <?= clean(ucfirst(strtolower($seller['type']))) ?></option><?php endforeach; ?></select></div>
-            <div class="form-group"><label class="form-label" for="new_seller_name">New Vehicle Owner</label><input id="new_seller_name" name="new_seller_name" class="form-control" maxlength="150" placeholder="Full name or company name"></div>
-            <div class="form-group"><label class="form-label" for="new_seller_phone">Phone</label><input id="new_seller_phone" name="new_seller_phone" class="form-control" inputmode="tel" maxlength="20" placeholder="Optional"></div>
-        </div>
         <div class="form-row-3">
             <div class="form-group"><label class="form-label" for="amount">Amount (₹) *</label><input id="amount" name="amount" class="form-control currency-input" inputmode="decimal" required><div class="form-hint">Added to this car’s purchase amount.</div></div>
             <div class="form-group"><label class="form-label" for="payment_date">Payment Date *</label><input id="payment_date" type="date" name="payment_date" class="form-control" value="<?= date('Y-m-d') ?>" required></div>
@@ -248,11 +208,6 @@ require_once __DIR__ . '/../includes/header.php';
     <input type="hidden" name="action" value="repair_purchase_record">
     <div class="card-header"><div><h3><i class="ri-tools-line"></i> Fix Historical Purchase Record</h3><div class="card-header-note">Use this only when the original car purchase was entered as fully paid, but some amount is actually still owed to the seller.</div></div></div>
     <div class="card-body">
-        <div class="form-row-3">
-            <div class="form-group"><label class="form-label" for="seller_party_id">Existing Seller / Creditor</label><select id="seller_party_id" name="seller_party_id" class="form-control searchable-select"><option value="">Select existing seller</option><?php foreach ($availableSellers as $seller): ?><option value="<?= clean($seller['id']) ?>"><?= clean($seller['name']) ?> · <?= clean(ucfirst(strtolower($seller['type']))) ?></option><?php endforeach; ?></select><div class="form-hint">Choose this or add a new seller below.</div></div>
-            <div class="form-group"><label class="form-label" for="new_seller_name">New Seller Name</label><input id="new_seller_name" name="new_seller_name" class="form-control" maxlength="150" placeholder="Enter only if seller is new"></div>
-            <div class="form-group"><label class="form-label" for="new_seller_phone">New Seller Phone</label><input id="new_seller_phone" name="new_seller_phone" class="form-control" inputmode="tel" maxlength="20" placeholder="Optional"></div>
-        </div>
         <div class="form-row-3">
             <div class="form-group"><label class="form-label" for="amount_still_payable">Amount Still Payable (₹) *</label><input id="amount_still_payable" name="amount_still_payable" class="form-control currency-input" inputmode="decimal" required><div class="form-hint">Enter only the amount that was recorded as paid but is still due.</div></div>
             <div class="form-group"><label class="form-label" for="original_payment_account">Account Used in Original Entry *</label><select id="original_payment_account" name="original_payment_account" class="form-control" required><option value="">Select original account</option><?php foreach ($historicalPaymentAccounts as $account): ?><option value="<?= clean($account['id']) ?>"><?= ($account['entity_type'] ?? '') === 'CASH' ? '💵' : '🏦' ?> <?= clean($account['name']) ?> (<?= clean($account['code']) ?>) · originally recorded <?= formatAmount($account['recorded_amount']) ?></option><?php endforeach; ?></select><div class="form-hint">Only accounts used in the original purchase appear here. After saving the correction, choose Cash or Bank under Pay From to record the new payment.</div></div>
@@ -282,7 +237,7 @@ require_once __DIR__ . '/../includes/header.php';
 <form method="POST" class="card purchase-payment-form" data-confirm-submit="Record this payment against this car's purchase amount?">
     <?= csrfField() ?>
     <input type="hidden" name="action" value="pay_purchase_balance">
-    <div class="card-header"><div><h3><i class="ri-money-rupee-circle-line"></i> <?= $isPaymentBasedPurchase ? 'Add Car Purchase Payment' : 'Pay Pending Purchase Balance' ?></h3><div class="card-header-note"><?= $isPaymentBasedPurchase ? 'This payment adds to ' . clean(formatRegistrationNo($car['registration_no'])) . '’s purchase amount and is recorded in ' . clean($sellerParty['name']) . '’s ledger.' : 'This payment will reduce only ' . clean(formatRegistrationNo($car['registration_no'])) . '’s payable to ' . clean($sellerParty['name']) . '.' ?></div></div></div>
+    <div class="card-header"><div><h3><i class="ri-money-rupee-circle-line"></i> <?= $isPaymentBasedPurchase ? 'Add Car Purchase Payment' : 'Pay Pending Purchase Balance' ?></h3><div class="card-header-note"><?= $isPaymentBasedPurchase ? 'This payment adds to ' . clean(formatRegistrationNo($car['registration_no'])) . '’s purchase amount.' : 'This payment will reduce only ' . clean(formatRegistrationNo($car['registration_no'])) . '’s purchase balance.' ?></div></div></div>
     <div class="card-body">
         <?php if ($isPaymentBasedPurchase): ?>
         <div class="alert alert-info"><i class="ri-information-line"></i><div><strong>No final purchase price is required.</strong><span>Enter the amount actually paid to the owner. It is added to this car’s purchase amount automatically; there is no artificial pending-balance limit.</span></div></div>
@@ -317,11 +272,11 @@ require_once __DIR__ . '/../includes/header.php';
                         ? trim($row['payment_account_name'] . (!empty($row['payment_account_code']) ? ' (' . $row['payment_account_code'] . ')' : '')) : '—';
                     $detail = $isAmountCorrection
                         ? ($row['entry_type'] === 'DR' ? 'Purchase amount reduced — seller refund / advance due' : 'Purchase amount increased — additional seller payable')
-                        : ($row['transaction_type'] === 'CAR_PURCHASE' && !$isPayment ? 'Purchase payable created' : ($isRepair ? ($isPayment ? 'Historical payment reconstructed' : 'Historical payable reconstructed') : ($isPayment ? 'Payment to seller' : 'Seller ledger movement')));
+                        : ($row['transaction_type'] === 'CAR_PURCHASE' && !$isPayment ? 'Purchase payable created' : ($isRepair ? ($isPayment ? 'Historical payment reconstructed' : 'Historical payable reconstructed') : ($isPayment ? 'Car purchase payment' : 'Seller ledger movement')));
                 ?><tr>
                     <td><?= renderDateTimeStack($row['entry_date'], $row['created_at']) ?></td>
                     <td><a href="../transactions/view.php?id=<?= clean($row['id']) ?>"><?= clean($row['reference_no']) ?></a></td>
-                    <td><?= clean($detail) ?><?php if (!empty($row['narration'])): ?><div class="text-muted"><?= clean($row['narration']) ?></div><?php endif; ?></td>
+                    <td><?= clean($detail) ?><?= $row['status'] === 'REVERSED' ? ' · Reversed' : '' ?><?php if (!empty($row['narration'])): ?><div class="text-muted"><?= clean($row['narration']) ?></div><?php endif; ?></td>
                     <td><?= $isRepair && $paymentSource !== '—' ? 'Cash/Bank restored: ' . clean($paymentSource) : clean($paymentSource) ?></td>
                     <td class="text-right amount flow-out"><?= !$isPayment && !$isAmountCorrection ? formatAmount($row['amount']) : '—' ?></td>
                     <td class="text-right amount flow-in"><?= $isPayment ? formatAmount($row['amount']) : '—' ?></td>

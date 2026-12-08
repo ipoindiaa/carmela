@@ -191,6 +191,10 @@ try {
     $salaryYear = (int) date('Y') + 1;
     $salaryEntry = $engine->salaryPayment($employee['id'], 1000, 0, date('Y-m-d'), $cash['id'], 12, $salaryYear);
     $salaryReplacement = $engine->correctEntry($salaryEntry, date('Y-m-d'), '', [], '', 1200);
+    $advanceEntry = $engine->employeeAdvance($employee['id'], 500, date('Y-m-d'), $cash['id'], 'Test editable advance');
+    $advanceReplacement = $engine->correctEntry($advanceEntry, date('Y-m-d'), 'Correct employee advance', [], '', 750);
+    $advanceLine = $db->fetch("SELECT entry_amount, corrected_from_id FROM journal_entries WHERE id = ?", [$advanceReplacement]);
+    assertIntegrity((float) $advanceLine['entry_amount'] === 750.0 && $advanceLine['corrected_from_id'] === $advanceEntry, 'Employee advance correction records the new amount and history');
     $correctedSalary = $db->fetch(
         "SELECT month, year, gross_salary, net_paid FROM salary_records WHERE business_id = ? AND journal_entry_id = ?",
         [$business['id'], $salaryReplacement]

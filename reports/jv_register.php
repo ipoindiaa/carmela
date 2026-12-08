@@ -70,7 +70,11 @@ $canViewLedger = Auth::hasBookAccess('general_ledger', 'read');
                             <?php if (!empty($voucher['posted_entry_id'])): ?>
                                 <a href="../transactions/view.php?id=<?= $voucher['posted_entry_id'] ?>"><?= clean($voucher['posted_reference_no']) ?></a>
                             <?php else: ?>
-                                <span class="text-muted">Draft</span>
+                                <?php if ($voucher['status'] === 'DRAFT' && Auth::hasBookAccess('jv_register', 'write')): ?>
+                                    <a href="../transactions/jv.php?id=<?= urlencode($voucher['id']) ?>">Edit Draft</a>
+                                <?php else: ?>
+                                    <span class="text-muted">Draft</span>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
                         <td><?= clean(mb_substr($voucher['narration'] ?? '', 0, 80)) ?></td>

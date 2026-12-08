@@ -3764,6 +3764,29 @@ class AccountingEngine {
     /**
      * LOAN REPAID (paid back to creditor)
      */
+    public function payCarPurchaseByRegistration($carId, $amount, $date, $paymentAccount, $narration) {
+        $this->db->beginTransaction();
+        try {
+            $car = $this->db->fetch("SELECT * FROM cars WHERE id = ? AND business_id = ? FOR UPDATE", [$carId, $this->businessId]);
+            if (!$car || ($car['ownership_type'] ?? 'OWNED') !== 'OWNED' || $car['status'] === 'CANCELLED') {
+                throw new Exception('Select an active business car.');
+            }
+            if (!empty($car['seller_party_id'])) {
+                $sellerId = $car['seller_party_id'];
+            } elseif (!$this->usesPaymentBasedPurchaseAmount($car)) {
+                throw new Exception('There is no recorded purchase payable for this car. Review the original purchase before paying again.');
+            } else {
+                $sellerId = $this->getOrCreateParty('Owner not recorded - ' . $car['registration_no'] . ' (' . $carId . ')', 'SELLER');
+            }
+            $entryId = $this->loanRepaid($sellerId, $amount, $date, $paymentAccount, $narration, $carId);
+            $this->db->commit();
+            return $entryId;
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            throw $e;
+        }
+    }
+
     public function loanRepaid($partyId, $amount, $date, $paymentAccount, $narration, $carId = null) {
         $party = $this->db->fetch("SELECT * FROM debtors_creditors WHERE id = ? AND business_id = ?", [$partyId, $this->businessId]);
         if (!$party) throw new Exception("Party not found");
@@ -3805,8 +3828,8 @@ class AccountingEngine {
             try {
                 $entryId = $this->postJournalEntry('LOAN_REPAID', $date, $narration ?: 'Car purchase payment - ' . $car['registration_no'], [
                     ['account_id' => $car['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => 'Purchase amount added for ' . $car['registration_no']],
-                    ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'CR', 'narration' => 'Purchase payable to ' . $party['name']],
-                    ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => 'Purchase payment to ' . $party['name']],
+                    ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'CR', 'narration' => 'Purchase payable for ' . $car['registration_no']],
+                    ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => 'Purchase payment for ' . $car['registration_no']],
                     ['account_id' => $paymentAccount, 'amount' => $amount, 'type' => 'CR', 'narration' => 'Paid for car purchase'],
                 ], [
                     'party_id' => $partyId,
@@ -3843,7 +3866,7 @@ class AccountingEngine {
                 ['CAR_PURCHASE', 'PURCHASE_PAYMENT_REPAIR', 'PURCHASE_AMOUNT_CORRECTION', 'LOAN_REPAID']
             );
             if ($purchasePending <= 0.009) {
-                throw new Exception("This car has no unpaid purchase balance with {$party['name']}. To record another installment, select a car with a remaining purchase balance.");
+                throw new Exception("Vehicle {$car['registration_no']} has no unpaid purchase balance.");
             }
             if ($amount - $purchasePending > 0.01) {
                 throw new Exception(
@@ -3864,8 +3887,8 @@ class AccountingEngine {
         $this->validateCashAvailable($paymentAccount, $amount);
 
         $lines = [
-            ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => $carId ? "Seller payment cleared for {$party['name']}" : "Repaid to {$party['name']}"],
-            ['account_id' => $paymentAccount, 'amount' => $amount, 'type' => 'CR', 'narration' => $carId ? "Seller payment clearing paid to {$party['name']}" : "Loan repaid to {$party['name']}"],
+            ['account_id' => $party['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => $carId ? "Purchase payable cleared for {$car['registration_no']}" : "Repaid to {$party['name']}"],
+            ['account_id' => $paymentAccount, 'amount' => $amount, 'type' => 'CR', 'narration' => $carId ? "Purchase payment for {$car['registration_no']}" : "Loan repaid to {$party['name']}"],
         ];
 
         $entryId = $this->postJournalEntry('LOAN_REPAID', $date, $narration ?: ($carId ? 'Seller payment clearing - ' . ($car['registration_no'] ?? $party['name']) : $narration), $lines, [
@@ -3976,7 +3999,7 @@ class AccountingEngine {
         $this->db->beginTransaction();
         try {
             if (!$sellerPartyId) {
-                $sellerPartyId = $this->getOrCreateParty($newSellerName, 'SELLER', $newSellerPhone);
+                $sellerPartyId = $this->getOrCreateParty(trim((string) $newSellerName) !== '' ? $newSellerName : 'Owner not recorded - ' . $car['registration_no'] . ' (' . $carId . ')', 'SELLER', $newSellerPhone);
             }
             $seller = $this->db->fetch(
                 "SELECT * FROM debtors_creditors WHERE id = ? AND business_id = ? AND is_active = 1",
@@ -4238,12 +4261,17 @@ class AccountingEngine {
     private function supportsOperationalAmountCorrection(array $entry): bool {
         return $this->isCarBuyerAmountCorrection($entry)
             || in_array($entry['transaction_type'], ['SALARY_PAYMENT', 'RTO_RECOVERY', 'RTO_EXPENSE'], true)
+            || (in_array($entry['transaction_type'], ['EMPLOYEE_ADVANCE', 'EMPLOYEE_COMMISSION'], true) && !empty($entry['employee_id']))
+            || ($entry['transaction_type'] === 'CAR_TOKEN_RECEIVED' && !empty($entry['car_id']) && !empty($entry['party_id']))
+            || ($entry['transaction_type'] === 'DEALER_COMMISSION_PAYMENT' && !empty($entry['car_id']) && !empty($entry['party_id']))
             || ($entry['transaction_type'] === 'PARTNER_SETTLEMENT' && !empty($entry['partner_id']))
             || ($entry['transaction_type'] === 'JOURNAL_VOUCHER' && !empty($entry['journal_voucher_id']))
             || (in_array($entry['transaction_type'], ['LOAN_GIVEN', 'LOAN_TAKEN', 'LOAN_RECEIVED', 'LOAN_REPAID'], true)
                 && empty($entry['car_id']) && !empty($entry['party_id']))
             || ($entry['transaction_type'] === 'CAR_SALE' && !empty($entry['car_id']) && !empty($entry['party_id'])
-                && ($entry['entry_type_id'] ?? '') === systemEntryTypeId('CAR_SALE'))
+                && in_array($entry['entry_type_id'] ?? '', [
+                    systemEntryTypeId('CAR_SALE'), systemEntryTypeId('COMMISSION_CAR_SALE'),
+                ], true))
             || (($entry['entry_type_id'] ?? '') === systemEntryTypeId('PARTNER_TOTAL_SETTLEMENT') && !empty($entry['partner_id']))
             || ($entry['transaction_type'] === 'LOAN_REPAID'
                 && in_array($entry['entry_type_id'] ?? '', [
@@ -4261,7 +4289,7 @@ class AccountingEngine {
             || ($entry['entry_type_id'] ?? '') === systemEntryTypeId('PARTNER_TOTAL_SETTLEMENT');
         $totalSettlement = ($entry['entry_type_id'] ?? '') === systemEntryTypeId('PARTNER_TOTAL_SETTLEMENT')
             || ($type === 'PARTNER_SETTLEMENT' && in_array('Partner investment repaid', array_column($oldRows, 'narration'), true));
-        $incoming = in_array($type, ['LOAN_RECEIVED', 'LOAN_TAKEN', 'RTO_RECOVERY', 'CAR_SALE'], true);
+        $incoming = in_array($type, ['LOAN_RECEIVED', 'LOAN_TAKEN', 'RTO_RECOVERY', 'CAR_SALE', 'CAR_TOKEN_RECEIVED'], true);
         $ownerPayment = ($entry['entry_type_id'] ?? '') === systemEntryTypeId('COMMISSION_OWNER_PAYMENT');
         $cashLines = array_values(array_filter($oldRows, static fn($line) =>
             in_array($line['account_entity_type'], ['CASH', 'BANK'], true)
@@ -4280,7 +4308,7 @@ class AccountingEngine {
             );
             $current = $this->db->fetch("SELECT status FROM journal_entries WHERE id = ? AND business_id = ? FOR UPDATE", [$entry['id'], $this->businessId]);
             if (($current['status'] ?? '') !== 'POSTED') throw new Exception('Open the latest entry before editing.');
-            if (($buyerCorrection && $incoming) || $type === 'CAR_SALE') {
+            if (($buyerCorrection && $incoming) || ($type === 'CAR_SALE' && $date !== $entry['entry_date'])) {
                 $later = $this->db->fetch(
                     "SELECT reference_no FROM journal_entries
                      WHERE business_id = ? AND car_id = ? AND party_id = ? AND status = 'POSTED'
@@ -4399,7 +4427,15 @@ class AccountingEngine {
                     ? $this->rtoExpense($expenseCase['id'], $car['id'], $amount, $date, $accountId, $narration)
                     : $this->rtoExpenseWithoutCar($amount, $date, $accountId, $narration),
                 $ownerPayment => $this->payCommissionCarOwner($entry['car_id'], $amount, $date, $accountId, $narration),
+                $type === 'DEALER_COMMISSION_PAYMENT' => $this->payPurchaseDealerCommission($entry['car_id'], $amount, $date, $accountId, $narration),
                 $type === 'LOAN_REPAID' => $this->loanRepaid($entry['party_id'], $amount, $date, $accountId, $narration, $entry['car_id']),
+                $type === 'CAR_TOKEN_RECEIVED' => $this->receiveCarToken($entry['car_id'], $entry['party_id'], null, null, $amount, $date, $accountId, $narration),
+                $type === 'EMPLOYEE_ADVANCE' => $this->employeeAdvance($entry['employee_id'], $amount, $date, $accountId, $narration),
+                $type === 'EMPLOYEE_COMMISSION' => $this->employeeCommission($entry['employee_id'], $amount, $date, $accountId, $narration, $entry['car_id']),
+                $commissionSale !== null => $this->commissionCarSale(
+                    $entry['car_id'], $amount, (float) $commissionSale['commission_amount'], $date, $accountId,
+                    $commissionSale['payment_handling'], $narration, $entry['party_id'], null, null, (float) $cashLines[0]['amount']
+                ),
                 $type === 'LOAN_GIVEN' => $this->loanGiven(null, $amount, $date, $accountId, $narration, $entry['party_id']),
                 $type === 'LOAN_TAKEN' => $this->loanTaken(null, $amount, $date, $accountId, $narration, $entry['party_id']),
                 $type === 'LOAN_RECEIVED' && !$buyerCorrection => $this->loanReceived($entry['party_id'], $amount, $date, $accountId, $narration),
@@ -5873,9 +5909,30 @@ class AccountingEngine {
         $car = $this->db->fetch("SELECT * FROM cars WHERE id = ? AND business_id = ?", [$carId, $this->businessId]);
         if (!$car) return null;
 
-        $totalCost = $this->getCarTotalCost($carId);
+        $inventoryCost = $this->getCarTotalCost($carId);
+        $totalCost = $inventoryCost;
+        $soldPurchaseAdjustment = 0.0;
         if (in_array($car['status'], ['SOLD', 'PENDING_PAYMENT'], true)) {
-            $totalCost += $this->getSoldPurchaseCostAdjustment($carId);
+            $soldPurchaseAdjustment = $this->getSoldPurchaseCostAdjustment($carId);
+            $totalCost += $soldPurchaseAdjustment;
+        }
+        if (($car['ownership_type'] ?? 'OWNED') === 'OWNED' && $car['account_id']) {
+            // Purchase payments and partner contributions can both debit inventory.
+            // Only the part already covered by the recorded purchase price belongs in deal cost.
+            $funding = $this->db->fetch(
+                "SELECT COALESCE(SUM(CASE WHEN j.transaction_type = 'PARTNER_INVEST' AND l.entry_type = 'DR' THEN l.amount ELSE 0 END), 0) AS funding,
+                        COALESCE(SUM(CASE
+                            WHEN l.entry_type = 'DR' THEN l.amount
+                            WHEN j.transaction_type = 'PURCHASE_AMOUNT_CORRECTION' THEN -l.amount
+                            ELSE 0 END), 0) AS acquisition
+                 FROM journal_lines l JOIN journal_entries j ON j.id = l.journal_entry_id
+                 WHERE j.business_id = ? AND l.account_id = ? AND j.status = 'POSTED' AND j.is_reversal = 0
+                   AND (j.transaction_type IN ('CAR_PURCHASE', 'PARTNER_INVEST', 'PURCHASE_AMOUNT_CORRECTION')
+                        OR (j.transaction_type = 'LOAN_REPAID' AND j.entry_type_id = ?))",
+                [$this->businessId, $car['account_id'], systemEntryTypeId('CAR_PURCHASE_PAYMENT')]
+            );
+            $fundingAlreadyCovered = max(0.0, round((float) $funding['acquisition'] + $soldPurchaseAdjustment - (float) $car['purchase_price'], 2));
+            $totalCost -= min((float) $funding['funding'], $fundingAlreadyCovered);
         }
         if (($car['ownership_type'] ?? 'OWNED') !== 'OUTSIDE') {
             $postSaleRepairs = $this->db->fetch(
@@ -5931,7 +5988,7 @@ class AccountingEngine {
             'purchase_price' => $car['purchase_price'],
             'total_expenses' => $totalCost - $car['purchase_price'],
             'total_cost' => $totalCost,
-            'inventory_cost' => $totalCost,
+            'inventory_cost' => $inventoryCost,
             'sale_price' => $salePrice,
             'sale_commission_amount' => $saleCommissionAmount,
             'net_sale_price' => $netSalePrice,
@@ -6060,6 +6117,52 @@ class AccountingEngine {
         }
 
         return $voucherId;
+    }
+
+    public function updateDraftVoucher($voucherId, string $date, string $narration, array $amounts, string $expectedVersion): void {
+        $this->validateDateNotLocked($date);
+        $ownsTransaction = !$this->db->inTransaction();
+        if ($ownsTransaction) $this->db->beginTransaction();
+        try {
+            $locked = $this->db->fetch("SELECT status FROM journal_vouchers WHERE business_id = ? AND id = ? FOR UPDATE",
+                [$this->businessId, $voucherId]);
+            if (($locked['status'] ?? '') !== 'DRAFT') throw new Exception('Only a draft voucher can be edited here.');
+            $before = $this->getJournalVoucherDetails($voucherId);
+            if (!$before || !hash_equals(hash('sha256', serialize($before)), $expectedVersion)) {
+                throw new Exception('This draft changed. Reload it before editing.');
+            }
+            $voucher = $before['voucher'];
+            $this->validateDateNotLocked($voucher['voucher_date']);
+            $after = $before;
+            $total = 0;
+            $accounts = [$voucher['primary_account_id']];
+            foreach ($after['lines'] as &$line) {
+                $value = round((float) ($amounts[$line['id']] ?? 0), 2);
+                if (!is_finite($value) || $value <= 0) throw new Exception('Enter a positive amount for every allocation.');
+                $total += (int) round($value * 100);
+                $line['amount'] = $value;
+                $accounts[] = $line['account_id'];
+            }
+            unset($line);
+            if ($total <= 0) throw new Exception('The voucher must have at least one allocation.');
+            foreach (array_unique($accounts) as $id) {
+                $account = $this->db->fetch("SELECT entity_type FROM accounts WHERE id = ? AND business_id = ? AND is_active = 1", [$id, $this->businessId]);
+                if (!$account) throw new Exception('One voucher account is unavailable.');
+                $this->assertCorrectionAccountAccess($id, $account['entity_type']);
+            }
+            foreach ($after['lines'] as $line) {
+                $this->db->update('journal_voucher_lines', ['amount' => $line['amount']],
+                    'id = ? AND journal_voucher_id = ?', [$line['id'], $voucherId]);
+            }
+            $values = ['voucher_date' => $date, 'narration' => $narration, 'primary_amount' => $total / 100, 'financial_year' => getCurrentFY($date)];
+            $this->db->update('journal_vouchers', $values, 'id = ? AND business_id = ?', [$voucherId, $this->businessId]);
+            $after['voucher'] = array_replace($voucher, $values);
+            Auth::auditUpdate('journal_voucher', $voucherId, $before, $after, 'Draft voucher edited', 'transactions');
+            if ($ownsTransaction) $this->db->commit();
+        } catch (Throwable $e) {
+            if ($ownsTransaction && $this->db->inTransaction()) $this->db->rollBack();
+            throw $e;
+        }
     }
 
     public function postJournalVoucher($voucherId) {
@@ -7858,8 +7961,9 @@ class AccountingEngine {
              LEFT JOIN cars c ON c.id = je.car_id
              WHERE jl.account_id = ?
                AND je.status = 'POSTED'
-             ORDER BY je.entry_date, je.created_at, jl.id",
-            [$accountId]
+             ORDER BY je.entry_date, je.created_at, je.reference_no, je.id,
+                      CASE WHEN jl.entry_type = ? THEN 0 ELSE 1 END, jl.id",
+            [$accountId, strtoupper((string) $naturalType)]
         );
 
         $naturalType = strtoupper((string) $naturalType);

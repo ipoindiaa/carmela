@@ -39,10 +39,7 @@ trait CarPurchaseDealerAccounting {
         $paidNow = $paidNowInput === '' ? 0.0 : round(parseDecimalInput($paidNowInput), 2);
         $paymentAccount = trim((string) ($dealer['payment_account'] ?? '')) ?: $defaultPaymentAccount;
 
-        if ($partyId === '' && $name === '') {
-            if ($commission > 0.009) {
-                throw new Exception('Select the purchase dealer / broker who earned this commission, or clear the commission amount.');
-            }
+        if ($partyId === '' && $name === '' && $commission === 0.0 && $paidNow === 0.0) {
             return null;
         }
 
@@ -91,6 +88,12 @@ trait CarPurchaseDealerAccounting {
         $ownsTransaction = !$this->db->inTransaction();
         if ($ownsTransaction) $this->db->beginTransaction();
         try {
+            if ($input['party_id'] === '' && $input['name'] === '') {
+                $input['party_id'] = $car['purchase_dealer_party_id'] ?? '';
+                if ($input['party_id'] === '') {
+                    $input['name'] = 'Dealer not recorded - ' . $car['registration_no'] . ' (' . $carId . ')';
+                }
+            }
             $dealerParty = $this->resolveParty(
                 $input['party_id'],
                 $input['name'],
@@ -118,7 +121,7 @@ trait CarPurchaseDealerAccounting {
                 $registration = $car['registration_no'] ?? '';
                 $accrualNarration = $narration !== ''
                     ? $narration
-                    : "Dealer commission payable to {$dealerParty['name']} for $registration";
+                    : "Purchase commission payable for $registration";
 
                 $entryId = $this->postJournalEntry('DEALER_COMMISSION', $date, $accrualNarration, [
                     ['account_id' => $expenseAccount['id'], 'amount' => $input['commission'], 'type' => 'DR', 'narration' => "Dealer commission for $registration"],
@@ -150,7 +153,7 @@ trait CarPurchaseDealerAccounting {
                         $input['paid_now'],
                         $date,
                         $input['payment_account'],
-                        "Dealer commission paid to {$dealerParty['name']} for $registration"
+                        "Purchase commission payment for $registration"
                     );
                 }
             }
@@ -207,10 +210,10 @@ trait CarPurchaseDealerAccounting {
         return $this->postJournalEntry(
             'DEALER_COMMISSION_PAYMENT',
             $date,
-            $narration !== '' ? $narration : "Dealer commission paid to {$dealerParty['name']} for $registration",
+            $narration !== '' ? $narration : "Purchase commission payment for $registration",
             [
                 ['account_id' => $dealerParty['account_id'], 'amount' => $amount, 'type' => 'DR', 'narration' => "Dealer commission cleared for $registration"],
-                ['account_id' => $paymentAccount, 'amount' => $amount, 'type' => 'CR', 'narration' => "Dealer commission paid to {$dealerParty['name']}"],
+                ['account_id' => $paymentAccount, 'amount' => $amount, 'type' => 'CR', 'narration' => "Purchase commission payment for $registration"],
             ],
             [
                 'car_id' => $carId,

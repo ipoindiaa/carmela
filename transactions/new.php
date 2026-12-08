@@ -543,7 +543,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             case 'LOAN_REPAID':
                 $partyId = post('creditor_id');
-                $entryId = $engine->loanRepaid($partyId, $amount, $date, $paymentAccountId, $narration, post('linked_car_id'));
+                $linkedCarId = trim((string) post('linked_car_id'));
+                if ($linkedCarId !== '') {
+                    Auth::requireEntityAccess('car', 'write');
+                    $entryId = $engine->payCarPurchaseByRegistration($linkedCarId, $amount, $date, $paymentAccountId, $narration);
+                } else {
+                    $entryId = $engine->loanRepaid($partyId, $amount, $date, $paymentAccountId, $narration, $linkedCarId);
+                }
                 break;
 
             case 'RTO_EXPENSE':
@@ -2517,11 +2523,6 @@ function applyLinkedPartySelection(kind, linkedPartyId, linkedPartyLabel) {
         const trigger = document.getElementById('debtor-picker-trigger');
         if (input) input.value = linkedPartyId;
         if (trigger?.querySelector('span')) trigger.querySelector('span').textContent = linkedPartyLabel || 'Select debtor / buyer';
-    } else if (txnType === 'LOAN_REPAID') {
-        const input = document.getElementById('creditor_id');
-        const trigger = document.getElementById('creditor-picker-trigger');
-        if (input) input.value = linkedPartyId;
-        if (trigger?.querySelector('span')) trigger.querySelector('span').textContent = linkedPartyLabel || 'Select creditor / seller';
     }
 }
 
@@ -2552,6 +2553,7 @@ function selectEntityPickerValue(kind, id, label, linkedPartyId = '', linkedPart
     }
     applyLinkedPartySelection(kind, linkedPartyId, linkedPartyLabel);
     if (kind === 'payment_car') {
+        syncCarClearingUi();
         syncPaymentCarPendingHint(purchasePending);
     }
     if (kind === 'car') {
@@ -2677,13 +2679,19 @@ function syncCarClearingUi() {
     const txnType = document.getElementById('transaction_type')?.value || '';
     const debtorLabel = document.getElementById('debtor-label');
     const creditorLabel = document.getElementById('creditor-label');
+    const creditorWrapper = document.getElementById('creditor-select-wrapper');
     const linkedCarLabel = document.getElementById('linked-car-label');
     const linkedCarHint = document.getElementById('linked-car-hint');
     const paymentCarTrigger = document.getElementById('payment-car-picker-trigger');
     const paymentCarInput = document.getElementById('linked_car_id');
 
     if (debtorLabel) debtorLabel.textContent = txnType === 'LOAN_RECEIVED' ? 'Buyer / Debtor *' : 'Select Debtor *';
-    if (creditorLabel) creditorLabel.textContent = txnType === 'LOAN_REPAID' ? 'Seller / Creditor *' : 'Select Creditor *';
+    if (creditorLabel) creditorLabel.textContent = 'Creditor (required when no car is selected)';
+    if (creditorWrapper) {
+        const useCreditor = txnType === 'LOAN_REPAID' && !paymentCarInput?.value;
+        creditorWrapper.hidden = !useCreditor;
+        if (typeof setConditionalControls === 'function') setConditionalControls(creditorWrapper, useCreditor);
+    }
     if (linkedCarLabel) linkedCarLabel.textContent = txnType === 'CAR_EXCESS_REFUND' ? 'Car for this refund *' : ((txnType === 'LOAN_RECEIVED' || txnType === 'LOAN_REPAID') ? 'Car for this clearing' : 'Linked Car');
 
     if (linkedCarHint) {
@@ -2698,7 +2706,7 @@ function syncCarClearingUi() {
         paymentCarTrigger.querySelector('span').textContent = txnType === 'LOAN_RECEIVED'
             ? 'Select sold car for buyer payment clearing'
             : (txnType === 'LOAN_REPAID'
-                ? 'Select purchased car for seller clearing'
+                ? 'Select vehicle registration for purchase payment'
                 : 'Select car if this payment belongs to one car');
     }
 
@@ -2717,7 +2725,7 @@ function syncPaymentCarPendingHint(pendingAmount) {
     hint.hidden = false;
     hint.textContent = pending > 0.009
         ? `Purchase balance pending: ${formatINR(pending)}. You can record another installment up to this amount.`
-        : 'This car’s purchase balance is already settled. Select another car or leave Car blank to clear a general creditor balance.';
+        : 'No fixed purchase balance is shown. For a payment-based purchase, the installment adds to the purchase cost. Open the car’s Purchase Payments to review its terms.';
 }
 
 document.addEventListener('DOMContentLoaded', function() {

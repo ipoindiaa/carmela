@@ -71,11 +71,11 @@ foreach ($accountNavigationChecks as $surface => [$file, $needle]) {
 $purchasePaymentChecks = [
     'Purchase payment screen' => ['cars/purchase_payment.php', 'Record Purchase Payment'],
     'Purchase payment menu screen' => ['cars/purchase_payments.php', 'Pay Pending Owner Balance'],
-    'Purchase payment car-scoped posting' => ['cars/purchase_payment.php', 'loanRepaid('],
+    'Purchase payment car-scoped posting' => ['cars/purchase_payment.php', 'payCarPurchaseByRegistration('],
     'Purchase payment history details' => ['cars/purchase_payment.php', 'Purchase Payment Details'],
     'Historical purchase repair screen' => ['cars/purchase_payment.php', 'Fix Historical Purchase Record'],
     'Historical purchase repair posting' => ['cars/purchase_payment.php', 'repairHistoricalCarPurchasePayment('],
-    'Historical purchase repair action' => ['cars/purchase_payments.php', 'Fix Purchase Record'],
+    'Historical purchase repair action' => ['cars/purchase_payment.php', 'repair_purchase_record'],
     'Car detail purchase-payment menu' => ['cars/view.php', 'purchase_payment.php?id='],
     'Car list purchase-payment menu' => ['cars/list.php', 'purchase_payment.php?id='],
     'Car detail permanent purchase-payment menu' => ['cars/view.php', "<a href=\"purchase_payment.php?id="],

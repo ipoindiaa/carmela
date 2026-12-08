@@ -68,7 +68,9 @@ try {
 
     $uniqueAutoCarId = $createCar('TU');
     $uniqueAutoBuyerId = $engine->getOrCreateParty('Only Open Token Buyer ' . $suffix, 'BUYER');
-    $engine->receiveCarToken($uniqueAutoCarId, $uniqueAutoBuyerId, '', '', 1200, $date, $cash['id'], 'Only open token receipt');
+    $tokenReceipt = $engine->receiveCarToken($uniqueAutoCarId, $uniqueAutoBuyerId, '', '', 1000, $date, $cash['id'], 'Only open token receipt');
+    $engine->correctEntry($tokenReceipt, $date, 'Correct unused token', [], '', 1200);
+    assertTokenReturn($engine->getCarTokenAvailableForParty($uniqueAutoCarId, $uniqueAutoBuyerId) === 1200.0, 'Corrected token replaces the held amount');
     $uniqueAutoRefundId = $engine->refundBuyerTokenBalance('', 700, $date, $cash['id'], 'Return without selecting buyer or car');
     $uniqueAutoRefund = $db->fetch("SELECT car_id, party_id FROM journal_entries WHERE id = ?", [$uniqueAutoRefundId]);
     assertTokenReturn(empty($uniqueAutoRefund['car_id']) && $uniqueAutoRefund['party_id'] === $uniqueAutoBuyerId, 'Blank buyer and car automatically use the one unambiguous open token buyer');

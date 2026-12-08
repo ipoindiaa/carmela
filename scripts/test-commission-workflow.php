@@ -32,7 +32,8 @@ $revenueAccount = $db->fetch("SELECT * FROM accounts WHERE business_id = ? AND c
 $commissionBefore = floatval($commissionAccount['current_balance']);
 $revenueBefore = floatval($revenueAccount['current_balance']);
 
-$ownerId = $engine->getOrCreateParty('Commission Test Owner', 'SELLER', '9876500001');
+$db->beginTransaction();
+$ownerId = $engine->getOrCreateParty('Commission Test Owner ' . substr(Database::uuid(), 0, 8), 'SELLER', '9876500001');
 $buyerId = $engine->getOrCreateParty('Commission Test Buyer', 'BUYER', '9876500002');
 $owner = $db->fetch("SELECT * FROM debtors_creditors WHERE id = ?", [$ownerId]);
 
@@ -40,7 +41,10 @@ $carOne = $engine->createCommissionCar([
     'registration_no' => 'GJ99CM0001', 'received_date' => date('Y-m-d'), 'make' => 'Test', 'model' => 'Direct',
     'owner_party_id' => $ownerId, 'expected_sale_price' => 500000, 'expected_commission_amount' => 40000,
 ]);
-$commissionSaleEntryId = $engine->commissionCarSale($carOne, 500000, 40000, date('Y-m-d'), $cash['id'], 'COMMISSION_ONLY', 'Commission-only regression sale', $buyerId);
+$commissionSaleEntryId = $engine->commissionCarSale($carOne, 490000, 40000, date('Y-m-d'), $cash['id'], 'COMMISSION_ONLY', 'Commission-only regression sale', $buyerId);
+$commissionSaleEntryId = $engine->correctEntry($commissionSaleEntryId, date('Y-m-d'), 'Correct commission car sale price', [], '', 500000);
+$correctedCar = $db->fetch("SELECT sale_price FROM cars WHERE id = ?", [$carOne]);
+assertCommission((float) $correctedCar['sale_price'] === 500000.0, 'Commission car sale correction updates the gross price');
 $commissionSaleEntry = $db->fetch("SELECT * FROM journal_entries WHERE id = ?", [$commissionSaleEntryId]);
 
 $commissionAccount = $db->fetch("SELECT * FROM accounts WHERE id = ?", [$commissionAccount['id']]);
@@ -85,4 +89,5 @@ $reversedCar = $db->fetch("SELECT * FROM cars WHERE id = ?", [$carTwo]);
 $reversedSettlement = $db->fetch("SELECT * FROM commission_car_settlements WHERE id = ?", [$settlementTwo['id']]);
 assertCommission($reversedCar['status'] === 'IN_STOCK' && $reversedSettlement['status'] === 'REVERSED', 'Sale reversal returned commission car to stock and closed settlement');
 
-echo "Commission workflow regression checks completed.\n";
+$db->rollBack();
+echo "Commission workflow regression checks completed and test data rolled back.\n";

@@ -69,8 +69,16 @@ $voucherId = $engine->saveJournalVoucher(
         ['account_id' => $misc['id'], 'amount' => 20000, 'narration' => 'Workshop common supplies'],
     ],
     'SPLIT_BILL',
-    'POSTED'
+    'DRAFT'
 );
+$draft = $engine->getJournalVoucherDetails($voucherId);
+$draftAmounts = array_column($draft['lines'], 'amount', 'id');
+$engine->updateDraftVoucher($voucherId, date('Y-m-d'), 'Edited garage bill draft', $draftAmounts, hash('sha256', serialize($draft)));
+$editedDraft = $engine->getJournalVoucherDetails($voucherId);
+assertSplitBill($editedDraft['voucher']['narration'] === 'Edited garage bill draft'
+    && $editedDraft['voucher']['status'] === 'DRAFT'
+    && $engine->getCarTotalCost($carId) === $costBefore, 'Draft edit saves history without a ledger posting');
+$engine->postJournalVoucher($voucherId);
 
 $voucher = $db->fetch("SELECT * FROM journal_vouchers WHERE id = ?", [$voucherId]);
 $voucherLines = $db->fetchAll("SELECT * FROM journal_voucher_lines WHERE journal_voucher_id = ? ORDER BY amount DESC", [$voucherId]);

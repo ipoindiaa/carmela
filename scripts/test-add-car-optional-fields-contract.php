@@ -18,14 +18,13 @@ assertOptionalCarFieldContract(
 );
 assertOptionalCarFieldContract(
     str_contains($addCar, 'Purchase Price (₹) <span class="section-optional">(Optional)</span>')
-        && str_contains($addCar, 'placeholder="Leave blank if not known"')
-        && !str_contains($addCar, 'name="purchase_price" class="form-control currency-input" placeholder="Leave blank if not known" inputmode="decimal" autocomplete="off" required'),
+        && preg_match('/<input\b[^\n]*name="agreed_purchase_price"[^\n]*/', $addCar, $priceInput)
+        && !preg_match('/\brequired\b/', $priceInput[0]),
     'Purchase price is visibly optional and has no browser required rule'
 );
 assertOptionalCarFieldContract(
-    str_contains($addCar, 'A blank price is saved as ₹0. Add the confirmed amount later using Correct Purchase Amount.')
-        && str_contains($addCar, '$purchasePrice = parseDecimalInput(post(\'purchase_price\'));'),
-    'A blank purchase price is saved as zero for later controlled correction'
+    str_contains($addCar, "'PAYMENTS'") && str_contains($addCar, "post('agreed_purchase_price', '')"),
+    'A blank agreed price uses payment-based costing'
 );
 assertOptionalCarFieldContract(
     !str_contains($addCar, 'throw new Exception(\'Select the vehicle owner / seller for this purchase.\');')
@@ -34,9 +33,9 @@ assertOptionalCarFieldContract(
     'A fully paid car can be added before its owner or seller is known'
 );
 assertOptionalCarFieldContract(
-    str_contains($addCar, 'An owner is required only if a purchase balance remains pending.')
-        && str_contains($engine, 'Seller name is required when purchase payment is pending.'),
-    'Pending purchase payments still require a seller ledger for traceable settlement'
+    str_contains($engine, 'Owner not recorded - ')
+        && !str_contains($engine, 'Seller name is required when purchase payment is pending.'),
+    'An unnamed owner does not block a car-specific payable'
 );
 
 echo "Add-car optional-field contract completed.\n";

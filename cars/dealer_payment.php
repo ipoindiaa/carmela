@@ -27,12 +27,6 @@ $paymentAccountIds = array_values(array_filter(array_map(
     static fn($account) => $account['id'] ?? null,
     $paymentAccounts
 )));
-$availableDealers = $db->fetchAll(
-    "SELECT id, name, type, phone FROM debtors_creditors
-     WHERE business_id = ? AND is_active = 1 AND type IN ('DEALER', 'CREDITOR', 'SELLER')
-     ORDER BY name ASC",
-    [$businessId]
-);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     Auth::requireEntityAccess('car', 'write');
@@ -43,25 +37,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $action = post('action');
         if ($action === 'link_dealer_commission') {
-            $dealerPartyId = trim((string) post('dealer_party_id'));
-            $dealerName = trim((string) post('dealer_name'));
-            if ($dealerPartyId !== '' && $dealerName !== '') {
-                throw new Exception('Choose an existing dealer / broker or add a new one, not both.');
-            }
-            if ($dealerPartyId === '' && $dealerName === '') {
-                throw new Exception('Select the purchase dealer / broker for this car.');
-            }
-            if ($dealerPartyId === '') {
-                Auth::requireEntityAccess('party', 'write');
+            if (parseDecimalInput(post('dealer_commission', '0')) <= 0) {
+                throw new Exception('Enter a commission amount greater than zero.');
             }
             $dealerPaymentAccount = trim((string) post('dealer_payment_account'));
             if ($dealerPaymentAccount !== '' && !in_array($dealerPaymentAccount, $paymentAccountIds, true)) {
                 throw new Exception('Select an accessible cash or bank account.');
             }
             $engine->recordPurchaseDealerCommission($carId, [
-                'party_id' => $dealerPartyId,
-                'name' => $dealerName,
-                'phone' => post('dealer_phone'),
                 'commission' => post('dealer_commission', '0'),
                 'paid_now' => post('dealer_paid_now', ''),
                 'payment_account' => $dealerPaymentAccount,
@@ -106,10 +89,9 @@ require_once __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1><i class="ri-user-shared-line"></i> Purchase Dealer Commission</h1>
-        <p class="page-subtitle"><?= clean(formatRegistrationNo($car['registration_no'])) ?><?= $dealerParty ? ' · Dealer: ' . clean($dealerParty['name']) : '' ?></p>
+        <p class="page-subtitle"><?= clean(formatRegistrationNo($car['registration_no'])) ?></p>
     </div>
     <div class="page-actions">
-        <?php if ($dealerParty): ?><a href="../parties/dealer_ledger.php?id=<?= urlencode($dealerParty['id']) ?>" class="btn btn-outline btn-sm"><i class="ri-book-2-line"></i> Dealer Ledger</a><?php endif; ?>
         <a href="view.php?id=<?= clean($carId) ?>" class="btn btn-outline btn-sm"><i class="ri-arrow-left-line"></i> Back to Car</a>
     </div>
 </div>
@@ -121,16 +103,11 @@ require_once __DIR__ . '/../includes/header.php';
 
 <?php if (!$dealerParty): ?>
 <?php if ($canWrite): ?>
-<form method="POST" class="card purchase-payment-form" data-confirm-submit="Link this dealer / broker and post the commission?">
+<form method="POST" class="card purchase-payment-form" data-confirm-submit="Record dealer commission for this car?">
     <?= csrfField() ?>
     <input type="hidden" name="action" value="link_dealer_commission">
-    <div class="card-header"><div><h3><i class="ri-user-add-line"></i> Link Purchase Dealer / Broker</h3><div class="card-header-note">Use this when the car was bought through a dealer or broker whose commission was not recorded at purchase time.</div></div></div>
+    <div class="card-header"><div><h3><i class="ri-user-add-line"></i> Record Purchase Dealer Commission</h3><div class="card-header-note">The commission is linked to this car.</div></div></div>
     <div class="card-body">
-        <div class="form-row-3">
-            <div class="form-group"><label class="form-label" for="dealer_party_id">Existing Dealer / Broker</label><select id="dealer_party_id" name="dealer_party_id" class="form-control searchable-select"><option value="">Select existing dealer</option><?php foreach ($availableDealers as $dealer): ?><option value="<?= clean($dealer['id']) ?>"><?= clean($dealer['name']) ?> · <?= clean(ucfirst(strtolower($dealer['type']))) ?></option><?php endforeach; ?></select><div class="form-hint">Choose this or add a new dealer below.</div></div>
-            <div class="form-group"><label class="form-label" for="dealer_name">New Dealer / Broker Name</label><input id="dealer_name" name="dealer_name" class="form-control" maxlength="150" placeholder="Enter only if the dealer is new"></div>
-            <div class="form-group"><label class="form-label" for="dealer_phone">Dealer Phone</label><input id="dealer_phone" name="dealer_phone" class="form-control" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" placeholder="Optional"></div>
-        </div>
         <div class="form-row-3">
             <div class="form-group"><label class="form-label" for="dealer_commission">Dealer Commission (₹) *</label><div class="input-group"><span class="input-prefix">₹</span><input id="dealer_commission" name="dealer_commission" class="form-control currency-input" inputmode="decimal" required></div></div>
             <div class="form-group"><label class="form-label" for="dealer_paid_now">Paid Now (₹)</label><div class="input-group"><span class="input-prefix">₹</span><input id="dealer_paid_now" name="dealer_paid_now" class="form-control currency-input" inputmode="decimal" placeholder="0"></div><div class="form-hint">Cannot be more than the commission.</div></div>
@@ -144,7 +121,7 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
 </form>
 <?php else: ?>
-<div class="card"><div class="card-body"><div class="empty-state"><i class="ri-user-search-line"></i><h3>No purchase dealer linked</h3><p>This car has no purchase dealer or broker recorded. Dealer names are never guessed from old entries, so it stays blank until someone records it.</p><div class="form-actions form-actions-center"><a href="view.php?id=<?= clean($carId) ?>" class="btn btn-primary">Back to Car</a></div></div></div></div>
+<div class="card"><div class="card-body"><div class="empty-state"><i class="ri-user-search-line"></i><h3>No purchase commission recorded</h3><p>No purchase commission is recorded for this vehicle registration.</p><div class="form-actions form-actions-center"><a href="view.php?id=<?= clean($carId) ?>" class="btn btn-primary">Back to Car</a></div></div></div></div>
 <?php endif; ?>
 <?php else: ?>
 
@@ -158,7 +135,7 @@ require_once __DIR__ . '/../includes/header.php';
 <form method="POST" class="card purchase-payment-form" data-confirm-submit="Record this payment against the dealer commission of this car?">
     <?= csrfField() ?>
     <input type="hidden" name="action" value="pay_dealer_commission">
-    <div class="card-header"><div><h3><i class="ri-secure-payment-line"></i> Pay Pending Dealer Commission</h3><div class="card-header-note">This payment reduces only <?= clean(formatRegistrationNo($car['registration_no'])) ?>’s commission payable to <?= clean($dealerParty['name']) ?>.</div></div></div>
+    <div class="card-header"><div><h3><i class="ri-secure-payment-line"></i> Pay Pending Dealer Commission</h3><div class="card-header-note">This payment reduces only <?= clean(formatRegistrationNo($car['registration_no'])) ?>’s commission balance.</div></div></div>
     <div class="card-body">
         <div class="alert alert-warning"><i class="ri-information-line"></i><div><strong>Balance pending: <?= formatAmount($dealerPending) ?></strong><span>Enter any instalment up to this amount. The dealer, car and ledger links are set automatically.</span></div></div>
         <div class="form-row-3">

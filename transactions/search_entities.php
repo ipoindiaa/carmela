@@ -87,7 +87,7 @@ switch ($kind) {
         $rows = $db->fetchAll(
             "SELECT c.id, c.registration_no, c.make, c.model, c.year, c.status, c.ownership_type,
                     buyer.id AS buyer_party_id, buyer.name AS buyer_name,
-                    seller.id AS seller_party_id, seller.name AS seller_name,
+                    seller.id AS seller_party_id,
                     token_party.id AS token_party_id, token_party.name AS token_party_name,
                     COALESCE(tokens.available_amount, 0) AS token_available
              FROM cars c
@@ -130,17 +130,14 @@ switch ($kind) {
                 if ($context === 'LOAN_RECEIVED') {
                     $linkedPartyId = $row['buyer_party_id'] ?? null;
                     $linkedPartyLabel = $row['buyer_name'] ?? '';
-                } elseif ($context === 'LOAN_REPAID') {
-                    $linkedPartyId = $row['seller_party_id'] ?? null;
-                    $linkedPartyLabel = $row['seller_name'] ?? '';
                 }
             } elseif ($kind === 'car' && in_array($context, ['CAR_SALE', 'CAR_TOKEN_RECEIVED'], true)) {
                 $linkedPartyId = $row['token_party_id'] ?? null;
                 $linkedPartyLabel = $row['token_party_name'] ?? '';
             }
             $purchasePending = 0.0;
-            if ($kind === 'payment_car' && $context === 'LOAN_REPAID' && !empty($linkedPartyId)) {
-                $pending = $engine->getCarLinkedOutstandingAmountForParty($row['id'], $linkedPartyId);
+            if ($kind === 'payment_car' && $context === 'LOAN_REPAID' && !empty($row['seller_party_id'])) {
+                $pending = $engine->getCarLinkedOutstandingAmountForParty($row['id'], $row['seller_party_id']);
                 $purchasePending = max(0, $pending);
             }
             $isSelectable = true;

@@ -10,16 +10,16 @@ $businessId = Auth::user('business_id');
 Auth::requireEntityAccess('car', 'read');
 $engine = new AccountingEngine($businessId, Auth::user('user_id'));
 
+$registrationSearch = normalizeRegistrationNo(get('registration', ''));
 $cars = $db->fetchAll(
-    "SELECT c.*, seller.name AS seller_name, dealer.name AS dealer_name
+    "SELECT c.*
      FROM cars c
-     LEFT JOIN debtors_creditors seller ON seller.id = c.seller_party_id AND seller.business_id = c.business_id
-     LEFT JOIN debtors_creditors dealer ON dealer.id = c.purchase_dealer_party_id AND dealer.business_id = c.business_id
      WHERE c.business_id = ?
        AND COALESCE(c.ownership_type, 'OWNED') = 'OWNED'
        AND c.status <> 'CANCELLED'
+       AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(c.registration_no, ' ', ''), '-', ''), '/', ''), '.', '')) LIKE ?
      ORDER BY c.purchase_date DESC, c.created_at DESC",
-    [$businessId]
+    [$businessId, '%' . $registrationSearch . '%']
 );
 
 $pendingCars = [];
@@ -57,7 +57,24 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="page-actions"><a href="add.php" class="btn btn-outline btn-sm"><i class="ri-add-line"></i> Add Bought Car</a></div>
 </div>
 
-<div class="alert alert-info"><i class="ri-information-line"></i><div><strong>How to use this screen</strong><span>Choose a car with a pending balance, select Cash or Bank, enter the instalment amount, and save. Owner payments settle the purchase payable, dealer payments settle the commission payable, and both are linked automatically to that car and to the correct party ledger.</span></div></div>
+<form method="GET" class="card no-print">
+    <div class="card-body">
+        <label class="form-label" for="registration">Vehicle Registration Number</label>
+        <input class="form-control" type="search" id="registration" name="registration" value="<?= clean($registrationSearch) ?>" placeholder="e.g. GJ06PC9938">
+        <div class="form-actions form-actions-start"><button class="btn btn-primary" type="submit">Find Car Payments</button><a class="btn btn-outline" href="purchase_payments.php">Clear</a></div>
+    </div>
+</form>
+<?php if ($registrationSearch !== ''): ?>
+<div class="card"><div class="card-body">
+    <?php foreach ($cars as $car): ?>
+        <div class="form-actions form-actions-start"><strong><?= clean(formatRegistrationNo($car['registration_no'])) ?></strong>
+            <a class="btn btn-outline" href="purchase_payment.php?id=<?= urlencode($car['id']) ?>">Purchase Payments</a>
+            <a class="btn btn-outline" href="dealer_payment.php?id=<?= urlencode($car['id']) ?>">Dealer Commission</a>
+        </div>
+    <?php endforeach; ?>
+    <?php if (!$cars): ?><p>No business car matches this registration number.</p><?php endif; ?>
+</div></div>
+<?php endif; ?>
 
 <div class="stats-grid compact-operational-grid purchase-payment-summary-grid">
     <div class="stat-card"><div class="stat-value flow-out"><?= count($pendingCars) ?></div><div class="stat-label">Cars With Owner Balance Pending</div></div>
@@ -71,16 +88,15 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="card-body card-body-flush">
         <div class="table-container table-container-inline">
             <table>
-                <thead><tr><th>Car</th><th>Vehicle Owner / Seller</th><th>Purchase Date</th><th class="text-right">Owner Balance Pending</th><th class="text-center">Action</th></tr></thead>
+                <thead><tr><th>Car</th><th>Purchase Date</th><th class="text-right">Owner Balance Pending</th><th class="text-center">Action</th></tr></thead>
                 <tbody>
                 <?php foreach ($pendingCars as $car): ?><tr>
                     <td><a href="view.php?id=<?= clean($car['id']) ?>" class="text-bold"><?= clean(formatRegistrationNo($car['registration_no'])) ?></a><div class="text-muted"><?= clean(trim($car['make'] . ' ' . $car['model'])) ?></div></td>
-                    <td><?= clean($car['seller_name']) ?></td>
                     <td><?= formatDate($car['purchase_date']) ?></td>
                     <td class="text-right amount flow-out"><?= formatAmount($car['purchase_pending']) ?></td>
                     <td class="text-center"><a href="purchase_payment.php?id=<?= clean($car['id']) ?>" class="btn btn-primary btn-sm"><i class="ri-hand-coin-line"></i> Pay Now</a></td>
                 </tr><?php endforeach; ?>
-                <?php if (empty($pendingCars)): ?><tr><td colspan="5" class="text-center text-muted empty-table-cell">No bought car currently has an owner payment pending.</td></tr><?php endif; ?>
+                <?php if (empty($pendingCars)): ?><tr><td colspan="4" class="text-center text-muted empty-table-cell">No bought car currently has an owner payment pending.</td></tr><?php endif; ?>
                 </tbody>
             </table>
         </div>
@@ -92,16 +108,15 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="card-body card-body-flush">
         <div class="table-container table-container-inline">
             <table>
-                <thead><tr><th>Car</th><th>Purchase Dealer / Broker</th><th>Purchase Date</th><th class="text-right">Dealer Balance Pending</th><th class="text-center">Action</th></tr></thead>
+                <thead><tr><th>Car</th><th>Purchase Date</th><th class="text-right">Dealer Balance Pending</th><th class="text-center">Action</th></tr></thead>
                 <tbody>
                 <?php foreach ($dealerPendingCars as $car): ?><tr>
                     <td><a href="view.php?id=<?= clean($car['id']) ?>" class="text-bold"><?= clean(formatRegistrationNo($car['registration_no'])) ?></a><div class="text-muted"><?= clean(trim($car['make'] . ' ' . $car['model'])) ?></div></td>
-                    <td><?php if (!empty($car['purchase_dealer_party_id'])): ?><a href="../parties/dealer_ledger.php?id=<?= clean($car['purchase_dealer_party_id']) ?>"><?= clean($car['dealer_name']) ?></a><?php else: ?>-<?php endif; ?></td>
                     <td><?= formatDate($car['purchase_date']) ?></td>
                     <td class="text-right amount flow-out"><?= formatAmount($car['dealer_pending']) ?></td>
                     <td class="text-center"><a href="dealer_payment.php?id=<?= clean($car['id']) ?>" class="btn btn-primary btn-sm"><i class="ri-secure-payment-line"></i> Pay Now</a></td>
                 </tr><?php endforeach; ?>
-                <?php if (empty($dealerPendingCars)): ?><tr><td colspan="5" class="text-center text-muted empty-table-cell">No car currently has a dealer / broker commission pending.</td></tr><?php endif; ?>
+                <?php if (empty($dealerPendingCars)): ?><tr><td colspan="4" class="text-center text-muted empty-table-cell">No car currently has a dealer / broker commission pending.</td></tr><?php endif; ?>
                 </tbody>
             </table>
         </div>
@@ -113,16 +128,15 @@ require_once __DIR__ . '/../includes/header.php';
     <div class="card-body card-body-flush">
         <div class="table-container table-container-inline">
             <table>
-                <thead><tr><th>Car</th><th>Vehicle Owner / Seller</th><th>Purchase Date</th><th class="text-right">Balance</th><th class="text-center">Action</th></tr></thead>
+                <thead><tr><th>Car</th><th>Purchase Date</th><th class="text-right">Balance</th><th class="text-center">Action</th></tr></thead>
                 <tbody>
                 <?php foreach ($settledCars as $car): ?><tr>
                     <td><a href="view.php?id=<?= clean($car['id']) ?>" class="text-bold"><?= clean(formatRegistrationNo($car['registration_no'])) ?></a><div class="text-muted"><?= clean(trim($car['make'] . ' ' . $car['model'])) ?></div></td>
-                    <td><?= clean($car['seller_name']) ?></td>
                     <td><?= formatDate($car['purchase_date']) ?></td>
                     <td class="text-right amount flow-in">Complete</td>
                     <td class="text-center"><a href="purchase_payment.php?id=<?= clean($car['id']) ?>" class="btn btn-outline btn-sm">View Details</a></td>
                 </tr><?php endforeach; ?>
-                <?php if (empty($settledCars)): ?><tr><td colspan="5" class="text-center text-muted empty-table-cell">No completed owner-payment history yet.</td></tr><?php endif; ?>
+                <?php if (empty($settledCars)): ?><tr><td colspan="4" class="text-center text-muted empty-table-cell">No completed owner-payment history yet.</td></tr><?php endif; ?>
                 </tbody>
             </table>
         </div>
@@ -131,7 +145,7 @@ require_once __DIR__ . '/../includes/header.php';
 
 <?php if (!empty($sellerMissingCars)): ?>
 <div class="card detail-subsection">
-    <div class="card-header"><div><h3><i class="ri-link-unlink"></i> Historical Purchase Records Need Repair</h3><div class="card-header-note">These older car records have no vehicle owner ledger. Open the guided repair to restore the correct payable before making a payment.</div></div></div>
+    <div class="card-header"><div><h3><i class="ri-hand-coin-line"></i> Purchases Without an Owner Ledger</h3><div class="card-header-note">Open the car’s payments by registration. Repair an older purchase only if it was incorrectly recorded as paid.</div></div></div>
     <div class="card-body card-body-flush">
         <div class="table-container table-container-inline">
             <table>
@@ -141,7 +155,7 @@ require_once __DIR__ . '/../includes/header.php';
                     <td><a href="view.php?id=<?= clean($car['id']) ?>" class="text-bold"><?= clean(formatRegistrationNo($car['registration_no'])) ?></a><div class="text-muted"><?= clean(trim($car['make'] . ' ' . $car['model'])) ?></div></td>
                     <td><?= formatDate($car['purchase_date']) ?></td>
                     <td class="text-right amount"><?= formatAmount($car['purchase_price']) ?></td>
-                    <td class="text-center"><a href="purchase_payment.php?id=<?= clean($car['id']) ?>" class="btn btn-primary btn-sm"><i class="ri-tools-line"></i> Fix Purchase Record</a></td>
+                    <td class="text-center"><a href="purchase_payment.php?id=<?= clean($car['id']) ?>" class="btn btn-primary btn-sm">Purchase Payments</a></td>
                 </tr><?php endforeach; ?>
                 </tbody>
             </table>
