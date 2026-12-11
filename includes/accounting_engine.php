@@ -3354,9 +3354,16 @@ class AccountingEngine {
             $payable = $summary['pending_profit'];
             $totalAvailable = $summary['maximum'];
             if ($amount - $totalAvailable > 0.009) {
-                throw new Exception('Total settlement cannot exceed available investment ' . formatAmount($availableCapital)
-                    . ' plus pending profit ' . formatAmount($payable) . ' = ' . formatAmount($totalAvailable)
-                    . '. Stock funding, the uncollected share of sold-car funding, and pending losses remain reserved.');
+                $formatExact = static function (float $value): string {
+                    $paise = (int) round($value * 100);
+                    return formatAmount(intdiv($paise, 100)) . '.' . str_pad((string) ($paise % 100), 2, '0', STR_PAD_LEFT);
+                };
+                throw new Exception('Total settlement cannot exceed available funds. Requested: ' . $formatExact($amount)
+                    . '; maximum: ' . $formatExact($totalAvailable) . '; shortfall: ' . $formatExact($amount - $totalAvailable)
+                    . ' on ' . formatDate($date) . '. Available investment: ' . $formatExact($availableCapital)
+                    . '; pending profit: ' . $formatExact($payable)
+                    . '. The limit uses buyer collections recorded by that date and protects stock funding and pending losses. '
+                    . 'If the payment actually occurred on another date, select that accounting date and check the breakdown again.');
             }
             $profitPaid = round(min($amount, $payable), 2);
             $capitalPaid = round($amount - $profitPaid, 2);
