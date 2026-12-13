@@ -83,7 +83,7 @@ $preselectedPartyId = $isPostRequest
 $preselectedParty = null;
 $preselectedPartnerId = $isPostRequest ? trim((string) post('partner_id')) : get('partner_id', '');
 $preselectedPartner = null;
-$preselectedEmployeeId = get('employee_id', '');
+$preselectedEmployeeId = $isPostRequest ? trim((string) post('employee_id', '')) : get('employee_id', '');
 $preselectedEmployee = null;
 $preselectedTokenSummary = ['available' => 0, 'party_id' => null, 'party_name' => null];
 $preselectedEntryDate = $isPostRequest ? post('entry_date', date('Y-m-d')) : date('Y-m-d');
@@ -513,7 +513,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $salMonth = intval(post('salary_month'));
                 $salYear = intval(post('salary_year'));
-                $entryId = $engine->salaryPayment($employeeId, $grossSalary, $advanceDeduct, $date, $paymentAccountId, $salMonth, $salYear);
+                $entryId = $engine->salaryPayment($employeeId, $grossSalary, $advanceDeduct, $date, $paymentAccountId, $salMonth, $salYear, $narration);
                 break;
 
             case 'EMPLOYEE_COMMISSION':
@@ -1280,13 +1280,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="form-row">
                     <div class="form-group">
                         <label class="form-label">Gross Salary (₹) *</label>
-                        <input type="text" name="gross_salary" id="salary_gross_input" class="form-control currency-input" placeholder="0" inputmode="decimal" autocomplete="off">
+                        <input type="text" name="gross_salary" id="salary_gross_input" class="form-control currency-input" value="<?= clean((string) post('gross_salary', '')) ?>" placeholder="0" inputmode="decimal" autocomplete="off">
                         <div class="form-hint">Total monthly salary before deductions (debited to Salary Expense).</div>
                     </div>
                     <div class="form-group">
                         <label class="form-label">Advance Deduction (₹)</label>
-                        <input type="text" name="advance_deduction" id="salary_advance_input" class="form-control currency-input" value="0" inputmode="decimal" autocomplete="off">
-                        <div class="form-hint">Amount recovered from previous employee advance.</div>
+                        <input type="text" name="advance_deduction" id="salary_advance_input" class="form-control currency-input" value="<?= clean((string) post('advance_deduction', '0')) ?>" inputmode="decimal" autocomplete="off">
+                        <div class="form-hint">Enter a partial deduction or use the outstanding advance.</div>
+                        <button type="button" id="salary-use-advance" class="btn btn-outline btn-sm">Use Outstanding Advance</button>
+                        <div id="salary-advance-status" class="form-hint" role="status"></div>
                     </div>
                 </div>
                 <div class="form-row">
@@ -1300,10 +1302,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         <div class="form-row">
                             <select name="salary_month" class="form-control searchable-select">
                                 <?php for ($m = 1; $m <= 12; $m++): ?>
-                                    <option value="<?= $m ?>" <?= $m == date('n') ? 'selected' : '' ?>><?= date('F', mktime(0,0,0,$m,1)) ?></option>
+                                    <option value="<?= $m ?>" <?= $m === (int) post('salary_month', date('n')) ? 'selected' : '' ?>><?= date('F', mktime(0,0,0,$m,1)) ?></option>
                                 <?php endfor; ?>
                             </select>
-                            <input type="number" name="salary_year" class="form-control" value="<?= date('Y') ?>" min="2020">
+                            <input type="number" name="salary_year" class="form-control" value="<?= (int) post('salary_year', date('Y')) ?>" min="2020">
                         </div>
                     </div>
                 </div>
@@ -2343,11 +2345,11 @@ function syncSaleAmountUi() {
     amountInput.disabled = isCarPurchase || isOutsideCarReceipt;
     if (isCarPurchase || isOutsideCarReceipt) amountInput.value = '';
     if (narrationInput) {
-        narrationInput.required = !isCarSale;
-        narrationInput.placeholder = isCarSale ? 'Optional — add a note if needed' : 'Description of this entry';
+        narrationInput.required = !isCarSale && !isSalaryPayment;
+        narrationInput.placeholder = isCarSale || isSalaryPayment ? 'Optional — add a note if needed' : 'Description of this entry';
     }
     if (narrationLabel) {
-        narrationLabel.textContent = isCarSale ? 'Narration / Description (Optional)' : 'Narration / Description *';
+        narrationLabel.textContent = isCarSale || isSalaryPayment ? 'Narration / Description (Optional)' : 'Narration / Description *';
     }
     const paymentAccountGroup = document.getElementById('payment-account-group');
     const paymentAccount = document.getElementById('payment_account');
@@ -2371,10 +2373,44 @@ function syncSalaryAmountUi() {
 
     const gross = parseNumericString(grossInput.value || '0');
     const adv = parseNumericString(advInput ? advInput.value || '0' : '0');
-    const net = Math.max(0, gross - adv);
-    netDisplay.value = typeof formatINR === 'function' ? formatINR(net) : '₹' + net.toLocaleString('en-IN');
+    const net = Math.max(0, Math.round(gross * 100) - Math.round(adv * 100)) / 100;
+    netDisplay.value = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(net);
     if (amountInput && document.getElementById('transaction_type')?.value === 'SALARY_PAYMENT') {
         amountInput.value = String(net);
+    }
+}
+
+async function useOutstandingSalaryAdvance() {
+    const employee = document.getElementById('employee_id');
+    const date = document.querySelector('[name="entry_date"]');
+    const gross = document.getElementById('salary_gross_input');
+    const deduction = document.getElementById('salary_advance_input');
+    const status = document.getElementById('salary-advance-status');
+    const type = document.getElementById('transaction_type');
+    const params = new URLSearchParams({employee_id: employee.value, date: date.value});
+    const previousDeduction = deduction.value;
+    if (!employee.value || !date.value || parseNumericString(gross.value) <= 0) {
+        status.textContent = 'Select the employee and accounting date, and enter gross salary first.';
+        return;
+    }
+    status.textContent = 'Checking outstanding advance…';
+    try {
+        const response = await fetch('salary_advance_summary.php?' + params, {cache: 'no-store'});
+        if (!response.ok) throw new Error();
+        const {available} = await response.json();
+        if (!Number.isFinite(available)) throw new Error();
+        if (employee.value !== params.get('employee_id') || date.value !== params.get('date')
+            || deduction.value !== previousDeduction || type.value !== 'SALARY_PAYMENT') {
+            status.textContent = 'Entry details changed. Check the advance again if needed.';
+            return;
+        }
+        const applied = Math.min(available, Math.max(0, parseNumericString(gross.value)));
+        deduction.value = applied.toFixed(2);
+        syncSalaryAmountUi();
+        const money = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
+        status.textContent = 'Available advance: ' + money.format(available) + '. Deduction: ' + money.format(applied) + '.';
+    } catch {
+        status.textContent = 'Could not check the advance. Retry or enter the deduction manually.';
     }
 }
 
@@ -2763,6 +2799,7 @@ document.addEventListener('DOMContentLoaded', function() {
     document.querySelector('input[name="sale_commission_amount"]')?.addEventListener('input', syncSaleAmountUi);
     document.getElementById('salary_gross_input')?.addEventListener('input', syncSalaryAmountUi);
     document.getElementById('salary_advance_input')?.addEventListener('input', syncSalaryAmountUi);
+    document.getElementById('salary-use-advance')?.addEventListener('click', useOutstandingSalaryAdvance);
     document.querySelector('input[name="vouchers[]"]')?.addEventListener('change', (event) => {
         const status = document.querySelector('.voucher-file-status');
         const count = event.target.files ? event.target.files.length : 0;

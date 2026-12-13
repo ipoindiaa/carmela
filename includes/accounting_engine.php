@@ -3390,7 +3390,27 @@ class AccountingEngine {
     /**
      * SALARY PAYMENT (with advance recovery)
      */
-    public function salaryPayment($employeeId, $grossSalary, $advanceDeduction, $date, $paymentAccount, $month, $year) {
+    public function getSalaryAdvanceAvailable(string $employeeId, string $date): float {
+        $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        if (!$parsed || $parsed->format('Y-m-d') !== $date) throw new Exception('Select a valid accounting date.');
+        $employee = $this->db->fetch("SELECT advance_account_id FROM employees WHERE id = ? AND business_id = ?", [$employeeId, $this->businessId]);
+        if (!$employee || !$employee['advance_account_id']) return 0.0;
+        $row = $this->db->fetch(
+            "SELECT a.current_balance, a.current_balance_type, a.opening_balance, a.opening_balance_type, a.opening_entry_id,
+                    (SELECT COALESCE(SUM(CASE WHEN l.entry_type = 'DR' THEN l.amount ELSE -l.amount END), 0)
+                     FROM journal_lines l JOIN journal_entries j ON j.id = l.journal_entry_id
+                     WHERE l.account_id = a.id AND j.business_id = a.business_id
+                       AND j.status IN ('POSTED','REVERSED') AND j.entry_date <= ?) AS dated_movement
+             FROM accounts a WHERE a.id = ? AND a.business_id = ? AND a.is_active = 1",
+            [$date, $employee['advance_account_id'], $this->businessId]
+        );
+        if (!$row) return 0.0;
+        $opening = empty($row['opening_entry_id']) ? (float) $row['opening_balance'] * ($row['opening_balance_type'] === 'DR' ? 1 : -1) : 0.0;
+        $current = (float) $row['current_balance'] * ($row['current_balance_type'] === 'DR' ? 1 : -1) + $opening;
+        return round(max(0, min($current, $opening + (float) $row['dated_movement'])), 2);
+    }
+
+    public function salaryPayment($employeeId, $grossSalary, $advanceDeduction, $date, $paymentAccount, $month, $year, $narration = '') {
         $employee = $this->db->fetch("SELECT * FROM employees WHERE id = ? AND business_id = ?", [$employeeId, $this->businessId]);
         if (!$employee) throw new Exception("Employee not found");
 
@@ -3402,7 +3422,7 @@ class AccountingEngine {
         if ($advanceDeduction < 0) {
             throw new Exception("Advance deduction cannot be negative.");
         }
-        if ($advanceDeduction - $grossSalary > 0.01) {
+        if ($advanceDeduction - $grossSalary > 0.009) {
             throw new Exception("Advance deduction cannot exceed gross salary.");
         }
         $month = intval($month);
@@ -3418,14 +3438,13 @@ class AccountingEngine {
         );
         if ($existing) throw new Exception("Salary already processed for {$employee['name']} for $month/$year");
 
-        if ($advanceDeduction > 0 && !empty($employee['advance_account_id'])) {
-            [$advanceAmount, $advanceType] = $this->getAccountBalanceRow($employee['advance_account_id']);
-            $advanceOutstanding = $this->naturalOutstandingValue($advanceAmount, $advanceType, 'DR');
+        if ($advanceDeduction > 0) {
+            $advanceOutstanding = $this->getSalaryAdvanceAvailable($employeeId, $date);
             if ($advanceOutstanding <= 0.009) {
-                throw new Exception("This employee has no advance outstanding to deduct.");
+                throw new Exception("This employee has no outstanding advance available on the selected accounting date.");
             }
-            if ($advanceDeduction - $advanceOutstanding > 0.01) {
-                throw new Exception("Advance deduction cannot exceed current advance outstanding of " . formatAmount($advanceOutstanding) . '.');
+            if ($advanceDeduction - $advanceOutstanding > 0.009) {
+                throw new Exception("Advance deduction cannot exceed the outstanding advance available on the selected accounting date.");
             }
         }
 
@@ -3442,12 +3461,14 @@ class AccountingEngine {
             $lines[] = ['account_id' => $employee['advance_account_id'], 'amount' => $advanceDeduction, 'type' => 'CR', 'narration' => "Advance recovered"];
         }
 
-        $lines[] = ['account_id' => $paymentAccount, 'amount' => $netPaid, 'type' => 'CR', 'narration' => "Net salary paid"];
+        if ($netPaid > 0) {
+            $lines[] = ['account_id' => $paymentAccount, 'amount' => $netPaid, 'type' => 'CR', 'narration' => "Net salary paid"];
+        }
 
         $ownsTransaction = !$this->db->inTransaction();
         if ($ownsTransaction) $this->db->beginTransaction();
         try {
-            $narration = "Salary payment to {$employee['name']} for $month/$year";
+            $narration = trim((string) $narration) ?: "Salary payment to {$employee['name']} for $month/$year";
             $entryId = $this->postJournalEntry('SALARY_PAYMENT', $date, $narration, $lines, ['employee_id' => $employeeId]);
 
         // Record salary
