@@ -680,6 +680,7 @@ if (in_array($car['status'], ['SOLD', 'PENDING_PAYMENT'], true) && Auth::hasEnti
                         </tbody>
                     </table>
                 </div>
+                <?php $gujaratiRepayments = false; include __DIR__ . '/partner_repayments.php'; ?>
             </div>
         <?php endif; ?>
     </div>
