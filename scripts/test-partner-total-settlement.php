@@ -50,20 +50,22 @@ try {
         ['partner_id' => $partnerId, 'amount' => 500000, 'profit_share_pct' => 0],
     ], date('Y-m-d'), 'Fund another stock car on a later accounting date');
     $breakdown = $engine->getPartnerSettlementBreakdown($partnerId, $date);
-    checkTotalSettlement($breakdown['total_investment'] === 1700000.0 && $breakdown['available_investment'] === 850000.0
-        && $breakdown['pending_profit'] === 50000.0 && $breakdown['maximum'] === 900000.0,
+    checkTotalSettlement($breakdown['total_investment'] === 1700000.0 && $breakdown['available_investment'] === 1700000.0
+        && $breakdown['pending_profit'] === 50000.0 && $breakdown['maximum'] === 1750000.0,
         'Later stock funding does not consume earlier eligible settlement capital');
     $futureContribution = $db->fetch("SELECT journal_entry_id FROM car_partner_contributions WHERE car_id = ?", [$futureCarId]);
     $engine->reverseEntry($futureContribution['journal_entry_id'], 'Undo later stock funding fixture');
     try {
-        $engine->partnerSettlement($partnerId, 900001, $date, $cash['id'], 'PAY_TOTAL', 'Above half-collected limit');
-        throw new RuntimeException('Uncollected capital was released');
+        $engine->partnerSettlement($partnerId, 1750001, $date, $cash['id'], 'PAY_TOTAL', 'Above outstanding limit');
+        throw new RuntimeException('Overpayment accepted');
     } catch (Exception $e) {
-        checkTotalSettlement(str_contains($e->getMessage(), 'cannot exceed available'), 'Half collection reserves half of partner investment');
+        checkTotalSettlement(str_contains($e->getMessage(), 'cannot exceed available'), 'Outstanding capital plus profit caps payout');
     }
-    $half = $engine->partnerSettlement($partnerId, 900000, $date, $cash['id'], 'PAY_TOTAL', 'Half capital and earned profit');
-    checkTotalSettlement($engine->getPartnerPosition($partnerId)['capital_balance'] === 850000.0, 'Half collection releases half of the capital plus posted profit');
-    $engine->reverseEntry($half, 'Undo proportional settlement');
+    $beforeBuyer = $engine->getCarPendingAmounts($carId);
+    $early = $engine->partnerSettlement($partnerId, 1750000, $date, $cash['id'], 'PAY_TOTAL', 'Full payout before final collection');
+    checkTotalSettlement($engine->getPartnerSettlementBreakdown($partnerId, $date)['maximum'] === 0.0, 'Full payout before buyer clearing cannot be paid twice');
+    checkTotalSettlement($engine->getCarPendingAmounts($carId) == $beforeBuyer, 'Buyer balance unchanged');
+    $engine->reverseEntry($early, 'Undo early settlement');
     $buyer = $engine->getCarPendingAmounts($carId)['buyer_party_id'];
     $engine->loanReceived($buyer, 1750000, $date, $cash['id'], 'Collect remaining sale balance', $carId);
     $entryId = $engine->partnerSettlement($partnerId, 1750000, $date, $cash['id'], 'PAY_TOTAL', 'Full investment and profit paid');

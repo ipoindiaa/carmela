@@ -3362,7 +3362,7 @@ class AccountingEngine {
                     . '; maximum: ' . $formatExact($totalAvailable) . '; shortfall: ' . $formatExact($amount - $totalAvailable)
                     . ' on ' . formatDate($date) . '. Available investment: ' . $formatExact($availableCapital)
                     . '; pending profit: ' . $formatExact($payable)
-                    . '. The limit uses buyer collections recorded by that date and protects stock funding and pending losses. '
+                    . '. Sold-car capital is available from the sale date, even if the buyer still owes money. Stock funding and pending losses remain reserved. '
                     . 'If the payment actually occurred on another date, select that accounting date and check the breakdown again.');
             }
             $profitPaid = round(min($amount, $payable), 2);
@@ -7468,11 +7468,10 @@ class AccountingEngine {
     }
 
     private function getSettlementFundingReserve($partnerId, string $date): float {
-        $cars = $this->db->fetchAll(
-            "SELECT c.id, c.status, c.sold_date, c.sale_price, c.sale_commission_amount,
-                    f.amount AS funding_amount, p.account_id AS buyer_account_id
+        // Only a posted sale releases funding. Buyer debt remains in the buyer ledger.
+        $row = $this->db->fetch(
+            "SELECT COALESCE(SUM(f.amount), 0) AS reserved_amount
              FROM cars c
-             LEFT JOIN debtors_creditors p ON p.id = c.buyer_party_id AND p.business_id = c.business_id
              JOIN (
                  SELECT j.car_id, SUM(CASE WHEN l.entry_type = 'CR' THEN l.amount ELSE -l.amount END) AS amount
                  FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id = j.id
@@ -7483,52 +7482,17 @@ class AccountingEngine {
                  GROUP BY j.car_id
              ) f ON f.car_id = c.id
              WHERE c.business_id = ? AND c.status IN ('IN_STOCK','SOLD','PENDING_PAYMENT')
-               AND c.purchase_date <= ? AND f.amount > 0",
-            [$this->businessId, $partnerId, $date, $this->businessId, $date]
+               AND c.purchase_date <= ? AND f.amount > 0
+               AND (c.status = 'IN_STOCK' OR c.sold_date IS NULL OR c.sold_date > ?
+                    OR NOT EXISTS (
+                        SELECT 1 FROM journal_entries sale
+                        WHERE sale.business_id = c.business_id AND sale.car_id = c.id
+                          AND sale.transaction_type = 'CAR_SALE' AND sale.entry_type_id = ?
+                          AND sale.entry_date = c.sold_date AND sale.status = 'POSTED' AND sale.is_reversal = 0
+                    ))",
+            [$this->businessId, $partnerId, $date, $this->businessId, $date, $date, systemEntryTypeId('CAR_SALE')]
         );
-        $reserve = 0;
-        foreach ($cars as $car) {
-            $funding = (int) round((float) $car['funding_amount'] * 100);
-            $reserve += $funding;
-            if ($car['status'] === 'IN_STOCK' || !$car['sold_date'] || $car['sold_date'] > $date || !$car['buyer_account_id']) continue;
-            $sale = $this->db->fetch(
-                "SELECT id, created_at, corrected_from_id FROM journal_entries
-                 WHERE business_id = ? AND car_id = ? AND transaction_type = 'CAR_SALE' AND entry_type_id = ?
-                   AND entry_date = ? AND status = 'POSTED' AND is_reversal = 0
-                 ORDER BY created_at DESC, id DESC LIMIT 1",
-                [$this->businessId, $car['id'], systemEntryTypeId('CAR_SALE'), $car['sold_date']]
-            );
-            $due = round((float) $car['sale_price'] + (float) $car['sale_commission_amount'], 2);
-            if (!$sale || $due <= 0) continue;
-            $start = $sale;
-            while ($start['corrected_from_id']) {
-                $previous = $this->db->fetch(
-                    "SELECT created_at, corrected_from_id FROM journal_entries WHERE business_id = ? AND car_id = ? AND id = ? AND entry_date = ?",
-                    [$this->businessId, $car['id'], $start['corrected_from_id'], $car['sold_date']]
-                );
-                if (!$previous) break;
-                $start = $previous;
-            }
-            $initial = $this->db->fetch(
-                "SELECT COALESCE(SUM(amount), 0) AS amount FROM journal_lines
-                 WHERE journal_entry_id = ? AND account_id = ? AND entry_type = 'DR'",
-                [$sale['id'], $car['buyer_account_id']]
-            );
-            // Only applied receipts count. Excess advances and write-offs do not release capital.
-            $collections = $this->db->fetch(
-                "SELECT COALESCE(SUM(CASE WHEN jl.entry_type = 'CR' THEN jl.amount ELSE -jl.amount END), 0) AS amount
-                 FROM journal_entries je JOIN journal_lines jl ON jl.journal_entry_id = je.id
-                 LEFT JOIN journal_entries orig ON orig.id = je.original_entry_id AND orig.business_id = je.business_id
-                 WHERE je.business_id = ? AND je.car_id = ? AND jl.account_id = ?
-                   AND je.status IN ('POSTED','REVERSED') AND je.entry_date <= ?
-                   AND (je.transaction_type = 'LOAN_RECEIVED' OR orig.transaction_type = 'LOAN_RECEIVED')
-                   AND (je.entry_date > ? OR (je.entry_date = ? AND COALESCE(orig.created_at,je.created_at) >= ?))",
-                [$this->businessId, $car['id'], $car['buyer_account_id'], $date, $car['sold_date'], $car['sold_date'], $start['created_at']]
-            );
-            $collected = max(0.0, min($due, round($due - (float) $initial['amount'] + (float) $collections['amount'], 2)));
-            $reserve -= (int) floor($funding * round($collected * 100) / round($due * 100));
-        }
-        return $reserve / 100;
+        return round((float) $row['reserved_amount'], 2);
     }
 
     private function getCommittedPartnerFunding($partnerId) {
