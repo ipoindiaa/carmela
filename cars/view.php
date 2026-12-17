@@ -5,6 +5,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/accounting_engine.php';
 require_once __DIR__ . '/../includes/attachments.php';
+require_once __DIR__ . '/deal_math.php';
 
 Auth::check();
 $db = Database::getInstance();
@@ -25,7 +26,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     try {
         if ($car['status'] === 'CANCELLED') throw new Exception('Deleted cars are read-only. Their history remains available.');
-        if ($action === 'update_details') {
+        if ($action === 'save_deal_terms') {
+            $report = $engine->getCarProfitability($id);
+            $terms = ['commission'=>dealNumber(post('retained')), 'partners'=>[]];
+            foreach ($report['partnerships'] as $person) {
+                $key = $person['partner_id'];
+                $terms['partners'][$key] = ['expense'=>dealNumber($_POST['paid_cost'][$key] ?? ''),
+                    'share'=>dealNumber($_POST['deal_share'][$key] ?? '')];
+            }
+            calculateDeal($report, $terms);
+            $old = loadDeal($db, $businessId, $id);
+            $db->query("INSERT INTO car_deal_terms (business_id,car_id,terms) VALUES (?,?,?)
+                ON DUPLICATE KEY UPDATE terms=VALUES(terms)", [$businessId,$id,json_encode($terms,JSON_THROW_ON_ERROR)]);
+            Auth::auditUpdate('car',$id,$old,$terms,'Settlement worksheet updated','cars');
+            setFlash('success','Settlement calculation saved. No journal posted.');
+        } elseif ($action === 'update_details') {
             $year = intval(post('year')) ?: null;
             if ($year && ($year < 1900 || $year > intval(date('Y')) + 1)) throw new Exception('Enter a valid vehicle year.');
             $expectedSalePrice = parseDecimalInput(post('expected_sale_price', '0'));
@@ -681,6 +696,7 @@ if (in_array($car['status'], ['SOLD', 'PENDING_PAYMENT'], true) && Auth::hasEnti
                     </table>
                 </div>
                 <?php $gujaratiRepayments = false; include __DIR__ . '/partner_repayments.php'; ?>
+                <?php $dealReport = $profitability; include __DIR__ . '/deal_summary.php'; ?>
             </div>
         <?php endif; ?>
     </div>

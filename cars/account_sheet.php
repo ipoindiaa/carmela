@@ -130,6 +130,7 @@ th,td{padding:.35rem .5rem;border:1px solid #aaa;text-align:start;overflow-wrap:
 <?php if (!$p['partnerships']): ?><tr><td colspan="7">કોઈ પાર્ટનર નોંધાયેલ નથી.</td></tr><?php endif; ?>
 </tbody></table></div>
 <?php $gujaratiRepayments = true; include __DIR__ . '/partner_repayments.php'; ?>
+<?php $dealReport = $p; include __DIR__ . '/deal_summary.php'; ?>
 <?php endif; ?>
 <h2>પેમેન્ટ, વસૂલાત અને ખર્ચની નોંધ</h2>
 <p>મૂળ એન્ટ્રી જોવા રેફરન્સ ખોલો. રિવર્સલ અલગ દેખાય છે; નીચેના હલનચલન ખર્ચના કુલમાં ફરી ઉમેરાતા નથી.</p>
