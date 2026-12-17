@@ -5972,6 +5972,12 @@ class AccountingEngine {
             );
             $totalCost += (float) ($postSaleRepairs['total'] ?? 0);
         }
+        $worksheet = $this->db->fetch(
+            "SELECT COUNT(DISTINCT j.id) posted, COALESCE(SUM(CASE WHEN a.code='CAR-PARTNER-COST' AND l.entry_type='DR' THEN l.amount ELSE 0 END),0) expense
+             FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id=j.id JOIN accounts a ON a.id=l.account_id
+             WHERE j.business_id=? AND j.car_id=? AND j.status='POSTED' AND j.is_reversal=0 AND j.entry_type_id=?",
+            [$this->businessId,$carId,systemEntryTypeId('DEAL_WORKSHEET')]);
+        $totalCost += (float)$worksheet['expense'];
         $salePrice = $car['sale_price'] ?? 0;
         $saleCommissionAmount = floatval($car['sale_commission_amount'] ?? 0);
         $netSalePrice = $salePrice;
@@ -6017,6 +6023,8 @@ class AccountingEngine {
             'total_expenses' => $totalCost - $car['purchase_price'],
             'total_cost' => $totalCost,
             'inventory_cost' => $inventoryCost,
+            'worksheet_expense' => (float)$worksheet['expense'],
+            'worksheet_posted' => (bool)$worksheet['posted'],
             'sale_price' => $salePrice,
             'sale_commission_amount' => $saleCommissionAmount,
             'net_sale_price' => $netSalePrice,
@@ -7905,6 +7913,10 @@ class AccountingEngine {
     private function getPaymentMode($accountId) {
         $account = $this->db->fetch("SELECT entity_type FROM accounts WHERE id = ?", [$accountId]);
         return ($account && $account['entity_type'] === 'BANK') ? 'BANK' : 'CASH';
+    }
+
+    public function worksheetExpenseAccount() {
+        return $this->getOrCreateSystemAccount('CAR-PARTNER-COST','Partner-paid car expenses','EXPENSE','Direct Expenses (Car)')['id'];
     }
 
     private function getOrCreateSystemAccount($code, $name, $group, $subGroup) {

@@ -26,7 +26,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     try {
         if ($car['status'] === 'CANCELLED') throw new Exception('Deleted cars are read-only. Their history remains available.');
-        if ($action === 'save_deal_terms') {
+        if ($action === 'post_deal_terms') {
+            Auth::requireAnyBookAccess(Auth::getPrimaryBookKeys(),'write');
+            if (post('confirm_deal')!=='1') throw new Exception('Confirm the allocation before posting.');
+            postDeal($db,$engine,$businessId,$id,post('deal_date'),post('deal_version'));
+            setFlash('success','Partner allocation posted. Use Settle Partner Investment / Profit to pay.');
+        } elseif ($action === 'save_deal_terms') {
             $report = $engine->getCarProfitability($id);
             $terms = ['commission'=>dealNumber(post('retained')), 'partners'=>[]];
             foreach ($report['partnerships'] as $person) {
@@ -36,9 +41,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             calculateDeal($report, $terms);
             $old = loadDeal($db, $businessId, $id);
+            $db->beginTransaction();
+            $db->fetch('SELECT id FROM cars WHERE business_id=? AND id=? FOR UPDATE',[$businessId,$id]);
+            if ($engine->getCarProfitability($id)['worksheet_posted']) throw new Exception('Reverse the posted allocation before editing.');
             $db->query("INSERT INTO car_deal_terms (business_id,car_id,terms) VALUES (?,?,?)
                 ON DUPLICATE KEY UPDATE terms=VALUES(terms)", [$businessId,$id,json_encode($terms,JSON_THROW_ON_ERROR)]);
             Auth::auditUpdate('car',$id,$old,$terms,'Settlement worksheet updated','cars');
+            $db->commit();
             setFlash('success','Settlement calculation saved. No journal posted.');
         } elseif ($action === 'update_details') {
             $year = intval(post('year')) ?: null;
@@ -125,6 +134,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         redirect($action === 'correct_partner_funding' ? "view.php?id=$id&edit_funding=1#car-partner-terms" : ($action === 'correct_purchase_amount' ? "view.php?id=$id&edit=1#purchase-amount-correction" : "view.php?id=$id"));
     } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
         setFlash('error', $e->getMessage());
         redirect($action === 'correct_partner_funding' ? "view.php?id=$id&edit_funding=1#car-partner-terms" : ($action === 'correct_purchase_amount' ? "view.php?id=$id&edit=1#purchase-amount-correction" : "view.php?id=$id"));
     }

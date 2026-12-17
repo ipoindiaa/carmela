@@ -20,7 +20,8 @@ function calculateDeal($p,$terms) {
         throw new Exception('Select a sold partnership car.');
     $commission = round($terms['commission'],2);
     $net = round($p['sale_price']-$commission,2);
-    $cost = round($p['total_cost'] + array_sum(array_map(fn($t)=>round($t['expense'],2),$terms['partners'])),2);
+    $booked = $p['worksheet_expense'] ?? 0;
+    $cost = round($p['total_cost'] - $booked + array_sum(array_map(fn($t)=>round($t['expense'],2),$terms['partners'])),2);
     $pool = round($net-$cost,2);
     $own = (float)$p['purchase_price'];
     $remaining = $pool;
@@ -39,6 +40,60 @@ function calculateDeal($p,$terms) {
     }
     if ($percent>1000000 || $net<0 || $own<0 || count($rows)!==count($terms['partners']))
         throw new Exception('Review funding, commission and shares. Combined shares cannot exceed 100%.');
-    $rows['business'] = ['Tiranga',round($own,2),$p['total_expenses'],round($remaining,2),$commission];
+    $rows['business'] = ['Tiranga',round($own,2),round($p['total_expenses']-$booked,2),round($remaining,2),$commission];
     return compact('net','cost','pool','rows');
+}
+
+function dealVersion($report,$terms) {
+    return hash('sha256',json_encode([$report['car']['sold_date'],$terms,calculateDeal($report,$terms)],JSON_THROW_ON_ERROR));
+}
+
+function postDeal($db,$engine,$business,$car,$date,$version) {
+    $db->beginTransaction();
+    try {
+        $db->fetch('SELECT id FROM cars WHERE business_id=? AND id=? FOR UPDATE',[$business,$car]);
+        $db->fetch('SELECT car_id FROM car_deal_terms WHERE business_id=? AND car_id=? FOR UPDATE',[$business,$car]);
+        $report=$engine->getCarProfitability($car);
+        $terms=loadDeal($db,$business,$car);
+        $parsed=DateTimeImmutable::createFromFormat('!Y-m-d',$date);
+        if (!$parsed || $parsed->format('Y-m-d')!==$date || !$terms || $report['worksheet_posted'] || !$report['car']['sold_date']
+            || $date<$report['car']['sold_date'] || $date>date('Y-m-d')
+            || !hash_equals(dealVersion($report,$terms),$version))
+            throw new Exception('Refresh the saved worksheet and check the posting date.');
+        foreach ($report['settlements'] as $s) {
+            if ($s['status']!=='REVERSED') throw new Exception('An allocation already exists. Review it before posting.');
+        }
+        $deal=calculateDeal($report,$terms);
+        $accounts=array_column($db->fetchAll("SELECT code,id FROM accounts WHERE business_id=? AND code='PNL' AND is_active=1",[$business]),'id','code');
+        $lines=[]; $allocations=[];
+        foreach ($report['partnerships'] as $person) {
+            $pid=$person['partner_id'];
+            [,, $expense,$profit]=$deal['rows'][$pid];
+            $partner=$db->fetch('SELECT * FROM partners WHERE business_id=? AND id=? AND is_active=1 FOR UPDATE',[$business,$pid]);
+            if (!$partner || !$partner['capital_account_id'] || !$partner['current_account_id'])
+                throw new Exception('Partner accounts are missing.');
+            if ($expense>0) {
+                $lines[]=['account_id'=>$engine->worksheetExpenseAccount(),'type'=>'DR','amount'=>$expense,'narration'=>'Partner-paid car cost'];
+                $lines[]=['account_id'=>$partner['capital_account_id'],'type'=>'CR','amount'=>$expense,'narration'=>'Reimburse partner outlay'];
+            }
+            if ($profit!=0) {
+                if (empty($accounts['PNL'])) throw new Exception('Missing profit allocation account.');
+                $lines[]=['account_id'=>$accounts['PNL'],'type'=>$profit>0?'DR':'CR','amount'=>abs($profit),'narration'=>'Worksheet profit allocation'];
+                $lines[]=['account_id'=>$partner['current_account_id'],'type'=>$profit>0?'CR':'DR','amount'=>abs($profit),'narration'=>'Partner share'];
+                $allocations[]=['partner_id'=>$pid,'profit_amount'=>abs($profit),'outstanding_amount'=>abs($profit),
+                    'profit_share_pct'=>$terms['partners'][$pid]['share'],'direction'=>$profit>0?'PAYABLE':'RECEIVABLE'];
+            }
+        }
+        if (!$lines) throw new Exception('Nothing to post.');
+        $entry=$engine->postJournalEntry('PROFIT_DISTRIBUTION',$date,'Partner worksheet '.$report['car']['registration_no'],$lines,
+            ['car_id'=>$car,'entry_type_id'=>systemEntryTypeId('DEAL_WORKSHEET'),'audit_metadata'=>$terms]);
+        foreach ($allocations as $allocation) {
+            $db->insert('partner_profit_settlements',$allocation+['id'=>Database::uuid(),'business_id'=>$business,
+                'car_id'=>$car,'journal_entry_id'=>$entry,'settlement_date'=>$date,'status'=>'PENDING','settled_amount'=>0,'narration'=>'Settlement worksheet']);
+        }
+        $db->commit();
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+    }
 }

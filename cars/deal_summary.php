@@ -6,8 +6,8 @@ if (!$terms && $gujaratiRepayments) return;
 ?>
 <section class="card-body">
 <h3>ભાગીદારીનો અંતિમ હિસાબ · Settlement worksheet</h3>
-<p>માત્ર ગણતરી. આ રકમો લેજરમાં પોસ્ટ થતી નથી. અગાઉ નોંધેલો ખર્ચ ફરી ઉમેરશો નહીં.</p>
-<?php if (!$gujaratiRepayments && $canEditFunding): ?>
+<p><?= $dealReport['worksheet_posted'] ? 'ફાળવણી ખાતામાં નોંધાઈ છે. ચુકવણી અલગથી કરો.' : 'માત્ર ગણતરી. અગાઉ નોંધેલો ખર્ચ ફરી ઉમેરશો નહીં.' ?></p>
+<?php if (!$gujaratiRepayments && $canEditFunding && !$dealReport['worksheet_posted']): ?>
 <form method="post">
 <?= csrfField() ?><input type="hidden" name="action" value="save_deal_terms">
 <label>Tiranga commission included in sale (₹)
@@ -39,5 +39,14 @@ catch (Exception $error) { echo '<p>'.clean($error->getMessage()).'</p></section
 <td><?= $key==='business'?'—':formatAmount($paid) ?></td><td><?= $key==='business'?'—':formatAmount($total-$paid) ?></td></tr>
 <?php endforeach; ?>
 </tbody></table></div>
+<?php if (!$gujaratiRepayments && $canEditFunding && !$dealReport['worksheet_posted'] && Auth::hasAnyBookAccess(Auth::getPrimaryBookKeys(),'write')): ?>
+<form method="post">
+<?= csrfField() ?><input type="hidden" name="action" value="post_deal_terms">
+<input type="hidden" name="deal_version" value="<?= dealVersion($dealReport,$terms) ?>">
+<label>Allocation date <input class="form-control" type="date" name="deal_date" min="<?= clean($car['sold_date']) ?>" max="<?= date('Y-m-d') ?>" required></label>
+<label><input type="checkbox" name="confirm_deal" value="1" required> ઉપરના સાચવેલા હિસાબ મુજબ ખર્ચ અને નફા / નુકસાનનો હિસ્સો નોંધો. રોકડ ચુકવણી થશે નહીં.</label>
+<button class="btn btn-primary">Post to accounts</button>
+</form>
+<?php endif; ?>
 <?php endif; ?>
 </section>

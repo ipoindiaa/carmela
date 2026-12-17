@@ -1204,9 +1204,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         const output = document.getElementById('settlement-breakdown');
                         const format = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
                         const labels = {
-                            total_investment: 'Total Partner Investment',
-                            investment_settled: 'Investment Already Settled',
-                            available_investment: 'Available Investment',
+                            total_investment: 'Investment including posted partner expenses',
+                            investment_settled: 'Investment and expenses repaid',
+                            available_investment: 'Available investment and expense reimbursement',
                             total_profit: 'Total Profit',
                             profit_settled: 'Profit Already Settled',
                             pending_profit: 'Pending Profit',
