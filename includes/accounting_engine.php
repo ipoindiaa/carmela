@@ -506,7 +506,7 @@ class AccountingEngine {
         }
     }
 
-    private const ENGINE_SCHEMA_VERSION = '2026_12_17_car_deal_terms';
+    private const ENGINE_SCHEMA_VERSION = '2026_11_17_person_identity';
 
     private function ensureAdvancedSchema() {
         if (self::$advancedSchemaEnsured || isSchemaEnsured('engine', self::ENGINE_SCHEMA_VERSION)) {
@@ -614,12 +614,6 @@ class AccountingEngine {
                     KEY `idx_pps_partner_status` (`partner_id`, `status`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
             );
-        });
-        $this->runMigrationStep('car-deal-terms', function () {
-            $this->db->query("CREATE TABLE IF NOT EXISTS car_deal_terms (
-                business_id CHAR(36) NOT NULL, car_id CHAR(36) NOT NULL,
-                terms JSON NOT NULL, PRIMARY KEY(business_id,car_id)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         });
         $this->runMigrationStep('create-table-partner_settlement_applications', function () {
             $this->db->query(

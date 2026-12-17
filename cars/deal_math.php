@@ -1,5 +1,12 @@
 <?php
 function loadDeal($db,$business,$car) {
+    if (!isSchemaEnsured('car_deal_terms','v1') && !$db->inTransaction()) {
+        $db->query("CREATE TABLE IF NOT EXISTS car_deal_terms (
+            business_id CHAR(36) NOT NULL, car_id CHAR(36) NOT NULL,
+            terms JSON NOT NULL, PRIMARY KEY(business_id,car_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        markSchemaEnsured('car_deal_terms','v1');
+    }
     $row = $db->fetch('SELECT terms FROM car_deal_terms WHERE business_id=? AND car_id=?',[$business,$car]);
     return $row ? json_decode($row['terms'],true,512,JSON_THROW_ON_ERROR) : [];
 }
