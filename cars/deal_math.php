@@ -48,6 +48,37 @@ function dealVersion($report,$terms) {
     return hash('sha256',json_encode([$report['car']['sold_date'],$terms,calculateDeal($report,$terms)],JSON_THROW_ON_ERROR));
 }
 
+function settlementOffer($db,$engine,$business,$car,$partner,$date,$amount) {
+    $report=$engine->getCarProfitability($car);
+    if (!$report || $report['worksheet_posted'] || count($report['partnerships'])!==1
+        || $report['partnerships'][0]['partner_id']!==$partner || $report['car']['sold_date']>$date) return null;
+    $terms=loadDeal($db,$business,$car);
+    if (!$terms) return null;
+    $row=calculateDeal($report,$terms)['rows'][$partner];
+    if ($row[3]<0 || $row[2]+$row[3]<=0) return null;
+    $version=dealVersion($report,$terms);
+    return ['expense'=>$row[2],'profit'=>$row[3],'version'=>$version,
+        'approval'=>hash('sha256',json_encode([$business,$car,$partner,$date,round($amount,2),$version]))];
+}
+
+function settleWithDeal($db,$engine,$business,$car,$partner,$date,$amount,$account,$note,$approval) {
+    $db->beginTransaction();
+    try {
+        $db->fetch('SELECT id FROM cars WHERE business_id=? AND id=? FOR UPDATE',[$business,$car]);
+        $db->fetch('SELECT id FROM partners WHERE business_id=? AND id=? FOR UPDATE',[$business,$partner]);
+        $offer=settlementOffer($db,$engine,$business,$car,$partner,$date,$amount);
+        if (!$offer || !hash_equals($offer['approval'],$approval))
+            throw new Exception('Settlement details changed. Review the worksheet again before paying.');
+        postDeal($db,$engine,$business,$car,$date,$offer['version']);
+        $id=$engine->partnerSettlement($partner,$amount,$date,$account,'PAY_TOTAL',$note);
+        $db->commit();
+        return $id;
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+    }
+}
+
 function postDeal($db,$engine,$business,$car,$date,$version) {
     $db->beginTransaction();
     try {

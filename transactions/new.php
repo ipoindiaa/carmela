@@ -492,7 +492,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'PARTNER_SETTLEMENT':
                 $partnerId = post('partner_id');
                 $settlementDirection = post('partner_settlement_direction', 'PAY');
-                $entryId = $engine->partnerSettlement($partnerId, $amount, $date, $paymentAccountId, $settlementDirection, $narration);
+                if ($settlementDirection==='PAY_TOTAL' && post('worksheet_approval')!=='') {
+                    Auth::requireEntityAccess('car','write');
+                    require_once __DIR__.'/../cars/deal_math.php';
+                    [$dealCar,$approval]=array_pad(explode(':',post('worksheet_approval'),2),2,'');
+                    $entryId=settleWithDeal($db,$engine,$businessId,$dealCar,$partnerId,$date,$amount,$paymentAccountId,$narration,$approval);
+                } else {
+                    $entryId = $engine->partnerSettlement($partnerId, $amount, $date, $paymentAccountId, $settlementDirection, $narration);
+                }
                 break;
 
             case 'SALARY_PAYMENT':
@@ -723,10 +730,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
            AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.business_id=c.business_id
              AND j.car_id=c.id AND j.transaction_type='PROFIT_DISTRIBUTION' AND j.status='POSTED' AND j.is_reversal=0)",
         [$businessId,$partnerId,$date]);
-    foreach ($draftCars as $draftCar): ?>
+    require_once __DIR__.'/../cars/deal_math.php';
+    foreach ($draftCars as $draftCar):
+        try { $offer=settlementOffer($db,$engine,$businessId,$draftCar['id'],$partnerId,$date,$amount); }
+        catch (Exception $error) { $offer=null; }
+    ?>
     <p class="alert alert-info">Saved worksheet not posted. Review the allocation before paying:
         <a target="_blank" rel="noopener" href="../cars/view.php?id=<?= urlencode($draftCar['id']) ?>#car-partner-terms"><?= clean($draftCar['registration_no']) ?> → Post to accounts</a>
     </p>
+    <?php if ($offer): ?>
+    <label class="alert alert-warning">
+        <input type="<?= count($draftCars)>1?'radio':'checkbox' ?>" form="transaction-form" name="worksheet_approval"
+            value="<?= clean($draftCar['id'].':'.$offer['approval']) ?>">
+        <?= clean($draftCar['registration_no']) ?> · <?= clean(formatDate($date)) ?>:
+        ખર્ચ <?= formatAmount($offer['expense']) ?> અને નફો <?= formatAmount($offer['profit']) ?>
+        આ તારીખે ખાતામાં નોંધીને <?= formatAmount($amount) ?> ચૂકવવા સંમત છું. પછી Save Entry દબાવો.
+    </label>
+    <?php endif; ?>
 <?php endforeach; endif; ?>
 <?php endif; ?>
 
