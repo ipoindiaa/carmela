@@ -712,6 +712,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <?php if ($formError !== ''): ?>
 <div class="alert alert-error"><i class="ri-error-warning-line"></i> <?= clean($formError) ?></div>
+<?php if (str_starts_with($formError,'Total settlement cannot exceed available funds')
+    && Auth::hasEntityAccess('car','write') && isSchemaEnsured('car_deal_terms','v1')):
+    $draftCars = $db->fetchAll(
+        "SELECT DISTINCT c.id,c.registration_no FROM cars c
+         JOIN car_partnerships cp ON cp.car_id=c.id AND cp.business_id=c.business_id
+         JOIN car_deal_terms t ON t.business_id=c.business_id AND t.car_id=c.id
+         WHERE c.business_id=? AND cp.partner_id=? AND cp.status='ACTIVE'
+           AND c.status IN ('SOLD','PENDING_PAYMENT') AND c.sold_date<=?
+           AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.business_id=c.business_id
+             AND j.car_id=c.id AND j.transaction_type='PROFIT_DISTRIBUTION' AND j.status='POSTED' AND j.is_reversal=0)",
+        [$businessId,$partnerId,$date]);
+    foreach ($draftCars as $draftCar): ?>
+    <p class="alert alert-info">Saved worksheet not posted. Review the allocation before paying:
+        <a target="_blank" rel="noopener" href="../cars/view.php?id=<?= urlencode($draftCar['id']) ?>#car-partner-terms"><?= clean($draftCar['registration_no']) ?> → Post to accounts</a>
+    </p>
+<?php endforeach; endif; ?>
 <?php endif; ?>
 
 <div class="simple-entry-switch">
