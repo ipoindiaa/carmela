@@ -48,6 +48,18 @@ function dealVersion($report,$terms) {
     return hash('sha256',json_encode([$report['car']['sold_date'],$terms,calculateDeal($report,$terms)],JSON_THROW_ON_ERROR));
 }
 
+function draftSettlementCars($db,$businessId,$partnerId,$date) {
+    return $db->fetchAll(
+        "SELECT DISTINCT c.id,c.registration_no FROM cars c
+         JOIN car_partnerships cp ON cp.car_id=c.id AND cp.business_id=c.business_id
+         JOIN car_deal_terms t ON t.business_id=c.business_id AND t.car_id=c.id
+         WHERE c.business_id=? AND cp.partner_id=? AND cp.status='ACTIVE'
+           AND c.status IN ('SOLD','PENDING_PAYMENT') AND c.sold_date<=?
+           AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.business_id=c.business_id
+             AND j.car_id=c.id AND j.transaction_type='PROFIT_DISTRIBUTION' AND j.status='POSTED' AND j.is_reversal=0)",
+        [$businessId,$partnerId,$date]);
+}
+
 function settlementOffer($db,$engine,$business,$car,$partner,$date,$amount) {
     $report=$engine->getCarProfitability($car);
     if (!$report || $report['worksheet_posted'] || count($report['partnerships'])!==1

@@ -719,35 +719,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <?php if ($formError !== ''): ?>
 <div class="alert alert-error"><i class="ri-error-warning-line"></i> <?= clean($formError) ?></div>
-<?php if (str_starts_with($formError,'Total settlement cannot exceed available funds')
-    && Auth::hasEntityAccess('car','write') && isSchemaEnsured('car_deal_terms','v1')):
-    $draftCars = $db->fetchAll(
-        "SELECT DISTINCT c.id,c.registration_no FROM cars c
-         JOIN car_partnerships cp ON cp.car_id=c.id AND cp.business_id=c.business_id
-         JOIN car_deal_terms t ON t.business_id=c.business_id AND t.car_id=c.id
-         WHERE c.business_id=? AND cp.partner_id=? AND cp.status='ACTIVE'
-           AND c.status IN ('SOLD','PENDING_PAYMENT') AND c.sold_date<=?
-           AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.business_id=c.business_id
-             AND j.car_id=c.id AND j.transaction_type='PROFIT_DISTRIBUTION' AND j.status='POSTED' AND j.is_reversal=0)",
-        [$businessId,$partnerId,$date]);
-    require_once __DIR__.'/../cars/deal_math.php';
-    foreach ($draftCars as $draftCar):
-        try { $offer=settlementOffer($db,$engine,$businessId,$draftCar['id'],$partnerId,$date,$amount); }
-        catch (Exception $error) { $offer=null; }
-    ?>
-    <p class="alert alert-info">Saved worksheet not posted. Review the allocation before paying:
-        <a target="_blank" rel="noopener" href="../cars/view.php?id=<?= urlencode($draftCar['id']) ?>#car-partner-terms"><?= clean($draftCar['registration_no']) ?> → Post to accounts</a>
-    </p>
-    <?php if ($offer): ?>
-    <label class="alert alert-warning">
-        <input type="<?= count($draftCars)>1?'radio':'checkbox' ?>" form="transaction-form" name="worksheet_approval"
-            value="<?= clean($draftCar['id'].':'.$offer['approval']) ?>">
-        <?= clean($draftCar['registration_no']) ?> · <?= clean(formatDate($date)) ?>:
-        ખર્ચ <?= formatAmount($offer['expense']) ?> અને નફો <?= formatAmount($offer['profit']) ?>
-        આ તારીખે ખાતામાં નોંધીને <?= formatAmount($amount) ?> ચૂકવવા સંમત છું. પછી Save Entry દબાવો.
-    </label>
-    <?php endif; ?>
-<?php endforeach; endif; ?>
+<?php if (str_starts_with($formError,'Total settlement cannot exceed available funds')): ?>
+<p>Review the saved worksheet under Settlement Type before retrying.</p>
+<?php endif; ?>
 <?php endif; ?>
 
 <div class="simple-entry-switch">
@@ -1246,9 +1220,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             total_profit: 'Total Profit',
                             profit_settled: 'Profit Already Settled',
                             pending_profit: 'Pending Profit',
-                            maximum: 'Maximum Allowed Settlement'
+                            maximum: 'Available before worksheet approval'
                         };
-                        document.getElementById('show-settlement-breakdown').addEventListener('click', async () => {
+                        const amount=document.querySelector('[name="amount"]');
+                        const direction=document.getElementById('partner_settlement_direction');
+                        const section=document.getElementById('partner-settlement-section');
+                        let timer, request=0;
+                        async function refresh() {
+                            const serial=++request;
                             const partner = document.getElementById('partner_id');
                             const date = document.querySelector('[name="entry_date"]');
                             const params = new URLSearchParams({partner_id: partner.value, date: date.value});
@@ -1258,9 +1237,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             }
                             output.textContent = 'Loading settlement breakdown…';
                             try {
-                                const response = await fetch('partner_settlement_summary.php?' + params);
+                                const body=new URLSearchParams({amount:direction.value==='PAY_TOTAL'?amount.value:'0',
+                                    csrf_token:document.querySelector('#transaction-form [name="csrf_token"]').value});
+                                const response = await fetch('partner_settlement_summary.php?' + params,{method:'POST',body});
+                                if (serial!==request) return;
                                 if (!response.ok) throw new Error();
                                 const values = await response.json();
+                                if (serial!==request) return;
                                 if (partner.value !== params.get('partner_id') || date.value !== params.get('date')) {
                                     output.textContent = 'Selection changed. Refresh the breakdown for the new selection.';
                                     return;
@@ -1274,10 +1257,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     list.append(term, value);
                                 }
                                 output.replaceChildren(list);
+                                for (const offer of values.offers || []) {
+                                    const label=document.createElement('label');
+                                    label.className='alert alert-warning';
+                                    const box=document.createElement('input');
+                                    box.type=values.offers.length===1?'checkbox':'radio';
+                                    box.name='worksheet_approval';
+                                    box.value=offer.id+':'+offer.approval;
+                                    label.append(box,document.createTextNode(' '+offer.registration_no+' · '+date.value+
+                                        ': ખર્ચ '+format.format(offer.expense)+' અને નફો '+format.format(offer.profit)+
+                                        ' ખાતામાં નોંધવા અને ₹'+amount.value+' ચૂકવવા સંમત છું. મૂડી સહિત કુલ: '+
+                                        format.format(values.maximum+offer.expense+offer.profit)));
+                                    output.prepend(label);
+                                }
                             } catch {
+                                if (serial!==request) return;
                                 output.textContent = 'Could not load the breakdown. Try again.';
                             }
-                        });
+                        }
+                        function schedule() {
+                            ++request;
+                            clearTimeout(timer);
+                            output.replaceChildren();
+                            if (!section.hidden && document.getElementById('partner_id').value)
+                                timer=setTimeout(refresh,300);
+                        }
+                        document.getElementById('show-settlement-breakdown').addEventListener('click',refresh);
+                        document.getElementById('partner_id').addEventListener('change',schedule);
+                        amount.addEventListener('input',schedule);
+                        direction.addEventListener('change',schedule);
+                        document.querySelector('[name="entry_date"]').addEventListener('change',schedule);
+                        new MutationObserver(schedule).observe(section,{attributes:true,attributeFilter:['hidden']});
+                        window.addEventListener('load',schedule);
                     })();
                     </script>
                 </div>
@@ -2615,6 +2626,7 @@ function selectEntityPickerValue(kind, id, label, linkedPartyId = '', linkedPart
     const input = document.getElementById(config.inputId);
     const trigger = document.getElementById(config.triggerId);
     if (input) input.value = id || '';
+    if (kind==='partner' && input) input.dispatchEvent(new Event('change'));
     if (config.mirrorInputId) {
         const mirror = document.getElementById(config.mirrorInputId);
         if (mirror) mirror.value = id || '';
