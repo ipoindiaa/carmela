@@ -514,8 +514,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     $reviewOffers[] = $draft + $offer;
                                 }
                             }
+                            if (count($reviewOffers) === 1) {
+                                $only = $reviewOffers[0];
+                                $reviewOffers = [];
+                                $entryId = settleWithDeal($db,$engine,$businessId,$only['id'],$partnerId,$date,
+                                    $amount,$paymentAccountId,$narration,$only['approval']);
+                                break;
+                            }
                             if ($reviewOffers) {
-                                throw new Exception('Review the saved car worksheet before payment. Nothing has been posted yet.');
+                                throw new Exception('Choose the car for this payment. Nothing has been posted yet.');
                             }
                         }
                     }
@@ -773,15 +780,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <p><?= clean($date) ?> · Available before approval: ₹<?= number_format($limit,2) ?>.
                     Select a worksheet and save again. Reattach any vouchers before saving.</p>
                 <?php foreach ($reviewOffers as $choice): ?>
-                <label style="display:block">
+                <label class="check-row worksheet-choice">
                     <input type="radio" name="worksheet_approval" required
                         value="<?= clean($choice['id'].':'.$choice['approval']) ?>">
-                    <?= clean($choice['registration_no']) ?>:
+                    <span lang="gu"><strong><?= clean($choice['registration_no']) ?></strong>
                     ખર્ચ ₹<?= number_format($choice['expense'],2) ?> અને નફો ₹<?= number_format($choice['profit'],2) ?>
-                    ખાતામાં નોંધી ₹<?= number_format($amount,2) ?> ચૂકવવા સંમત છું.
+                    ખાતામાં નોંધી ₹<?= number_format($amount,2) ?> ચૂકવવા સંમત છું.</span>
                 </label>
                 <?php endforeach; ?>
-                <button type="submit" class="btn btn-primary">Approve worksheet &amp; pay ₹<?= number_format($amount,2) ?></button>
+                <button type="submit" class="btn btn-primary">Save payment · ₹<?= number_format($amount,2) ?></button>
             </div>
         </div>
         <?php endif; ?>
@@ -1238,16 +1245,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
 
             <div class="txn-section" id="partner-settlement-section" hidden>
-                <div class="alert alert-info"><i class="ri-scales-3-line"></i><div><strong>Repay investment and profit in one payment.</strong><span>For a total payment, recorded profit is settled first and the remainder repays available capital. For example: ₹17,00,000 investment + ₹50,000 profit = ₹17,50,000. Partial payments are allowed. Original car funding and profit history remain recorded.</span></div></div>
+                <div class="alert alert-info"><i class="ri-scales-3-line"></i><div><strong>Repay investment and profit in one payment.</strong><span>Profit is paid first, then capital. Partial payments are allowed.</span></div></div>
                 <div class="form-group">
                     <label class="form-label" for="partner_settlement_direction">Settlement Type *</label>
                     <select name="partner_settlement_direction" id="partner_settlement_direction" class="form-control">
-                        <option value="PAY_TOTAL" <?= post('partner_settlement_direction', 'PAY_TOTAL') === 'PAY_TOTAL' ? 'selected' : '' ?>>Pay investment + profit (total settlement)</option>
+                        <option value="PAY_TOTAL" <?= post('partner_settlement_direction', 'PAY_TOTAL') === 'PAY_TOTAL' ? 'selected' : '' ?>>Pay investment + profit</option>
                         <option value="PAY" <?= post('partner_settlement_direction') === 'PAY' ? 'selected' : '' ?>>Pay profit only</option>
                         <option value="RECEIVE" <?= post('partner_settlement_direction') === 'RECEIVE' ? 'selected' : '' ?>>Receive partner's agreed loss share</option>
                     </select>
                     <div class="form-hint">Remaining investment becomes available on the sale date, even if the buyer still owes money. Stock funding and pending losses remain reserved.</div>
-                    <button type="button" class="btn btn-outline btn-sm" id="show-settlement-breakdown">Show Settlement Breakdown</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="show-settlement-breakdown" aria-controls="settlement-breakdown">Show Settlement Breakdown</button>
                     <div id="settlement-breakdown" aria-live="polite"></div>
                     <script>
                     (() => {
@@ -1260,7 +1267,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             total_profit: 'Total Profit',
                             profit_settled: 'Profit Already Settled',
                             pending_profit: 'Pending Profit',
-                            maximum: 'Available before worksheet approval'
+                            maximum: 'Available in accounts'
                         };
                         const amount=document.querySelector('[name="amount"]');
                         const direction=document.getElementById('partner_settlement_direction');
@@ -1297,18 +1304,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     list.append(term, value);
                                 }
                                 output.replaceChildren(list);
-                                for (const offer of values.offers || []) {
+                                const offers=(values.offers || []).filter(offer =>
+                                    Math.round((values.maximum+offer.expense+offer.profit)*100) >=
+                                    Math.round(Number(amount.value.replace(/,/g,''))*100));
+                                for (const offer of offers) {
                                     if (document.getElementById('pending-worksheet-review')) break;
-                                    const label=document.createElement('label');
-                                    label.className='alert alert-warning';
+                                    const single=offers.length===1;
+                                    if (single) {
+                                        for (const [caption,value] of [
+                                            ['Worksheet expenses',offer.expense],
+                                            ['Worksheet profit',offer.profit],
+                                            ['Total including worksheet',values.maximum+offer.expense+offer.profit]
+                                        ]) {
+                                            const term=document.createElement('dt');
+                                            const figure=document.createElement('dd');
+                                            term.textContent=caption;
+                                            figure.textContent=format.format(value);
+                                            list.append(term,figure);
+                                        }
+                                    }
+                                    const label=document.createElement(single?'div':'label');
+                                    label.className='alert worksheet-choice '+(single?'alert-info':'alert-warning check-row');
                                     const box=document.createElement('input');
-                                    box.type=values.offers.length===1?'checkbox':'radio';
+                                    box.type=single?'hidden':'radio';
                                     box.name='worksheet_approval';
                                     box.value=offer.id+':'+offer.approval;
-                                    label.append(box,document.createTextNode(' '+offer.registration_no+' · '+date.value+
-                                        ': ખર્ચ '+format.format(offer.expense)+' અને નફો '+format.format(offer.profit)+
-                                        ' ખાતામાં નોંધવા અને ₹'+amount.value+' ચૂકવવા સંમત છું. મૂડી સહિત કુલ: '+
+                                    const copy=document.createElement('span');
+                                    copy.lang='gu';
+                                    const title=document.createElement('strong');
+                                    title.textContent=offer.registration_no+' · '+date.value;
+                                    copy.append(title,document.createTextNode('ખર્ચ '+format.format(offer.expense)+' અને નફો '+format.format(offer.profit)+
+                                        ' ખાતામાં નોંધાશે. મૂડી સહિત કુલ: '+
                                         format.format(values.maximum+offer.expense+offer.profit)));
+                                    if (!single) title.textContent='કાર પસંદ કરો · '+title.textContent;
+                                    label.append(box,copy);
                                     output.prepend(label);
                                 }
                             } catch {

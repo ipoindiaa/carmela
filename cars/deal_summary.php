@@ -4,7 +4,7 @@ if (!$dealReport['partnerships'] || !in_array($dealReport['status'],['SOLD','PEN
 $terms = loadDeal($db,$businessId,$id);
 if (!$terms && $gujaratiRepayments) return;
 ?>
-<section class="card-body">
+<section class="card-body deal-worksheet">
 <h3>ભાગીદારીનો અંતિમ હિસાબ · Settlement worksheet</h3>
 <p><?= $dealReport['worksheet_posted'] ? 'ફાળવણી ખાતામાં નોંધાઈ છે. ચુકવણી અલગથી કરો.' : 'માત્ર ગણતરી. અગાઉ નોંધેલો ખર્ચ ફરી ઉમેરશો નહીં.' ?></p>
 <?php if (!$gujaratiRepayments && $canEditFunding && !$dealReport['worksheet_posted']): ?>
@@ -18,7 +18,7 @@ if (!$terms && $gujaratiRepayments) return;
 <label>Agreed profit share (%)<input class="form-control" type="number" min="0" max="100" step="0.0001" required name="deal_share[<?= clean($pid) ?>]" value="<?= clean($terms['partners'][$pid]['share'] ?? $person['profit_share_pct']) ?>"></label>
 </fieldset>
 <?php endforeach; ?>
-<button class="btn btn-primary">Save &amp; calculate</button>
+<button type="submit" class="btn btn-primary">Save &amp; calculate</button>
 </form>
 <?php endif; ?>
 <?php if ($terms):
@@ -44,8 +44,8 @@ catch (Exception $error) { echo '<p>'.clean($error->getMessage()).'</p></section
 <?= csrfField() ?><input type="hidden" name="action" value="post_deal_terms">
 <input type="hidden" name="deal_version" value="<?= dealVersion($dealReport,$terms) ?>">
 <label>Allocation date <input class="form-control" type="date" name="deal_date" min="<?= clean($car['sold_date']) ?>" max="<?= date('Y-m-d') ?>" required></label>
-<label><input type="checkbox" name="confirm_deal" value="1" required> ઉપરના સાચવેલા હિસાબ મુજબ ખર્ચ અને નફા / નુકસાનનો હિસ્સો નોંધો. રોકડ ચુકવણી થશે નહીં.</label>
-<button class="btn btn-primary">Post to accounts</button>
+<label class="check-row"><input type="checkbox" name="confirm_deal" value="1" required> ઉપરના સાચવેલા હિસાબ મુજબ ખર્ચ અને નફા / નુકસાનનો હિસ્સો નોંધો. રોકડ ચુકવણી થશે નહીં.</label>
+<button type="submit" class="btn btn-primary">Post to accounts</button>
 </form>
 <?php endif; ?>
 <?php endif; ?>

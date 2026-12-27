@@ -95,6 +95,14 @@ body{max-width:70rem;margin:1rem auto;padding:0 1rem;color:#111;background:#fff;
 h1,h2{margin:.6em 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;margin-bottom:1rem}
 th,td{padding:.35rem .5rem;border:1px solid #aaa;text-align:start;overflow-wrap:anywhere}
 .amount{text-align:end;white-space:nowrap}.toolbar{display:flex;gap:1rem;align-items:center}
+@media screen {
+    .toolbar{flex-wrap:wrap;gap:12px;justify-content:space-between}
+    .toolbar>*{display:inline-flex;align-items:center;min-height:44px}
+    .toolbar button{padding:8px 16px;font:inherit}
+    th,td{padding:8px 12px;min-width:6rem;font-variant-numeric:tabular-nums}
+    .deal-worksheet tr>:not(:first-child){text-align:end}
+    h1{font-size:clamp(20px,4vw,28px)}
+}
 @page{size:A4 portrait;margin:10mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:9pt}.toolbar{display:none}.scroll{overflow:visible}thead{display:table-header-group}tr{break-inside:avoid}h2{break-after:avoid}a{color:inherit;text-decoration:none}th,td{padding:2pt 3pt}}
 </style>
