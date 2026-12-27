@@ -103,8 +103,25 @@ th,td{padding:.35rem .5rem;border:1px solid #aaa;text-align:start;overflow-wrap:
     .deal-worksheet tr>:not(:first-child){text-align:end}
     h1{font-size:clamp(20px,4vw,28px)}
 }
-@page{size:A4 portrait;margin:10mm}
-@media print{body{max-width:none;margin:0;padding:0;font-size:9pt}.toolbar{display:none}.scroll{overflow:visible}thead{display:table-header-group}tr{break-inside:avoid}h2{break-after:avoid}a{color:inherit;text-decoration:none}th,td{padding:2pt 3pt}}
+@page { size: A4 portrait; margin: 15mm 14mm 20mm; }
+@media print {
+    body { max-width: none; margin: 0; padding: 0; font: 9pt/1.35 system-ui,sans-serif; }
+    .toolbar { display: none; }
+    .scroll { overflow: visible; }
+    h1 { font-size: 15pt; margin: 0 0 2mm; }
+    h2,h3 { font-size: 12pt; margin: 3mm 0 1.5mm; }
+    p { margin: 1mm 0 2mm; overflow-wrap: anywhere; }
+    table { margin-bottom: 3mm; }
+    th,td { padding: 1.75pt 3pt; }
+    caption { font-weight: bold; padding-bottom: 1mm; }
+    thead { display: table-header-group; }
+    h1,h2,h3,caption,thead,h2 + p { break-after: avoid; }
+    tr,.partner-print-group,.partner-print-group .scroll,.deal-worksheet {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    a { color: inherit; text-decoration: none; }
+}
 </style>
 </head>
 <body>
@@ -130,6 +147,7 @@ th,td{padding:.35rem .5rem;border:1px solid #aaa;text-align:start;overflow-wrap:
 </tbody></table>
 <?php endif; ?>
 <?php if ($owned): ?>
+<section class="partner-print-group">
 <h2>ભાગીદારી</h2>
 <div class="scroll"><table><thead><tr><th><?= clean($car['registration_no']) ?> · પાર્ટનર</th><th>રોકાણ</th><th>હિસ્સો %</th><th>ફાળવણી</th><th>સેટલ થયેલ</th><th>બાકી</th><th>ફાળવણી તારીખ</th></tr></thead><tbody>
 <?php foreach ($p['partnerships'] as $partner): $amounts = $settlements[$partner['partner_id']] ?? [null, null, null]; ?>
@@ -138,6 +156,7 @@ th,td{padding:.35rem .5rem;border:1px solid #aaa;text-align:start;overflow-wrap:
 <?php if (!$p['partnerships']): ?><tr><td colspan="7">કોઈ પાર્ટનર નોંધાયેલ નથી.</td></tr><?php endif; ?>
 </tbody></table></div>
 <?php $gujaratiRepayments = true; include __DIR__ . '/partner_repayments.php'; ?>
+</section>
 <?php $dealReport = $p; include __DIR__ . '/deal_summary.php'; ?>
 <?php endif; ?>
 <h2>પેમેન્ટ, વસૂલાત અને ખર્ચની નોંધ</h2>
