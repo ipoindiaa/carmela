@@ -206,6 +206,7 @@ $resolveRtoRecord = function () use ($db, $businessId, $userId) {
 };
 
 $formError = '';
+$reviewOffers = [];
 
 // Handle form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -498,6 +499,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     [$dealCar,$approval]=array_pad(explode(':',post('worksheet_approval'),2),2,'');
                     $entryId=settleWithDeal($db,$engine,$businessId,$dealCar,$partnerId,$date,$amount,$paymentAccountId,$narration,$approval);
                 } else {
+                    if ($settlementDirection === 'PAY_TOTAL' && Auth::hasEntityAccess('car','write')
+                        && isSchemaEnsured('car_deal_terms','v1')) {
+                        $limit = $engine->getPartnerSettlementBreakdown($partnerId, $date)['maximum'];
+                        if ($amount > $limit) {
+                            require_once __DIR__.'/../cars/deal_math.php';
+                            foreach (draftSettlementCars($db,$businessId,$partnerId,$date) as $draft) {
+                                try {
+                                    $offer = settlementOffer($db,$engine,$businessId,$draft['id'],$partnerId,$date,$amount);
+                                } catch (Exception $invalidDraft) {
+                                    continue;
+                                }
+                                if ($offer && round($limit + $offer['expense'] + $offer['profit'], 2) >= $amount) {
+                                    $reviewOffers[] = $draft + $offer;
+                                }
+                            }
+                            if ($reviewOffers) {
+                                throw new Exception('Review the saved car worksheet before payment. Nothing has been posted yet.');
+                            }
+                        }
+                    }
                     $entryId = $engine->partnerSettlement($partnerId, $amount, $date, $paymentAccountId, $settlementDirection, $narration);
                 }
                 break;
@@ -717,7 +738,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </div>
 </div>
 
-<?php if ($formError !== ''): ?>
+<?php if ($formError !== '' && !$reviewOffers): ?>
 <div class="alert alert-error"><i class="ri-error-warning-line"></i> <?= clean($formError) ?></div>
 <?php if (str_starts_with($formError,'Total settlement cannot exceed available funds')): ?>
 <p>Review the saved worksheet under Settlement Type before retrying.</p>
@@ -745,6 +766,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <section class="entry-workstation">
     <form method="POST" id="transaction-form" class="entry-form" enctype="multipart/form-data" data-confirm-submit="Post this entry? Financial entries can only be corrected through reversal.">
         <?= csrfField() ?>
+        <?php if ($reviewOffers): ?>
+        <div class="alert alert-warning" id="pending-worksheet-review">
+            <div>
+                <strong><?= clean($formError) ?></strong>
+                <p><?= clean($date) ?> · Available before approval: ₹<?= number_format($limit,2) ?>.
+                    Select a worksheet and save again. Reattach any vouchers before saving.</p>
+                <?php foreach ($reviewOffers as $choice): ?>
+                <label style="display:block">
+                    <input type="radio" name="worksheet_approval" required
+                        value="<?= clean($choice['id'].':'.$choice['approval']) ?>">
+                    <?= clean($choice['registration_no']) ?>:
+                    ખર્ચ ₹<?= number_format($choice['expense'],2) ?> અને નફો ₹<?= number_format($choice['profit'],2) ?>
+                    ખાતામાં નોંધી ₹<?= number_format($amount,2) ?> ચૂકવવા સંમત છું.
+                </label>
+                <?php endforeach; ?>
+                <button type="submit" class="btn btn-primary">Approve worksheet &amp; pay ₹<?= number_format($amount,2) ?></button>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <div class="entry-core-panel">
             <div class="form-row-3">
@@ -1258,6 +1298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 }
                                 output.replaceChildren(list);
                                 for (const offer of values.offers || []) {
+                                    if (document.getElementById('pending-worksheet-review')) break;
                                     const label=document.createElement('label');
                                     label.className='alert alert-warning';
                                     const box=document.createElement('input');
@@ -1283,6 +1324,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 timer=setTimeout(refresh,300);
                         }
                         document.getElementById('show-settlement-breakdown').addEventListener('click',refresh);
+                        const review=document.getElementById('pending-worksheet-review');
+                        if (review) {
+                            for (const field of [amount,direction,document.getElementById('partner_id'),
+                                document.querySelector('[name="entry_date"]'),document.querySelector('[name="transaction_type"]')]) {
+                                field?.addEventListener(field===amount?'input':'change',()=>{
+                                    review.remove();
+                                    schedule();
+                                });
+                            }
+                        }
                         document.getElementById('partner_id').addEventListener('change',schedule);
                         amount.addEventListener('input',schedule);
                         direction.addEventListener('change',schedule);
