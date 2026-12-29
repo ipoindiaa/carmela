@@ -65,7 +65,7 @@ $summary = [
     'પાર્ટનર નો નફો' => $sold ? $share : null,
     'તિરંગા નો નફો' => $sold ? round($profit - $share, 2) : null,
 ];
-$categories = ['ડ્રાઇવર બીલ','મીટર બીલ','નંબર પ્લેટ','ગેરેજ બીલ','A. C. કામ','કલર બીલ','સ્પેર પાર્ટ્સ','પોલીશ બીલ','નંબર પ્લેટ બોક્સ','એસેસરીઝ','પેટ્રોલ / ડીઝલ','બેટરી'];
+$categories = ['ડ્રાઇવર બીલ','મીટર બીલ','નંબર પ્લેટ','ગેરેજ બીલ','A. C. કામ','કલર બીલ','સ્પેર પાર્ટ્સ','પાલીસ બિલ','નંબર પ્લેટ બોક્સ','એસેસરીઝ','પેટ્રોલ / ડીઝલ','બેટરી'];
 $money = static function ($n) {
     if ($n === null) return '—';
     $paise = (int)round(abs($n)*100);
@@ -139,7 +139,7 @@ output{display:none}
 <input aria-label="<?= $label ?>" title="માત્ર આ પ્રિન્ટ માટે" inputmode="decimal" autocomplete="off"><output></output>
 </td></tr>
 <?php endforeach; ?>
-<tr><th>કુલ ઈતર ખર્ચ</th><td id="rest"><?= $money($ownExpense) ?></td></tr>
+<tr><th>કુલ ઈંધણ ખર્ચ</th><td id="rest"><?= $money($ownExpense) ?></td></tr>
 <tr><th>પાર્ટનર ની ખર્ચ ની રકમ</th><td><?= $money($partnerExpense) ?></td></tr>
 <tr><th>કુલ ખર્ચ</th><td><?= $money($totalExpense) ?></td></tr>
 </tbody></table>
