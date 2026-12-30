@@ -101,6 +101,7 @@ input{box-sizing:border-box;width:100%;min-width:0;text-align:right;font:inherit
 output{display:none}
 @page{size:A4 portrait;margin:15mm 14mm 20mm}
 @media print{
+ .tiranga-print-page{break-before:page;page-break-before:always}
  body{max-width:none;margin:0;padding:0;font-size:9pt}
  nav,input{display:none}
  output{display:inline}
@@ -158,6 +159,18 @@ output{display:none}
 <?php endforeach; ?></tr>
 <?php endforeach; ?>
 </tbody></table>
+</div>
+<?php endif; ?>
+<?php if (isset($deal['rows']['business'])):
+    [$name,$capital,$expense,$gain,$fee] = $deal['rows']['business'];
+    $total = round($capital+$expense+$gain+$fee,2); ?>
+<div class="scroll tiranga-print-page">
+<table class="detail">
+<thead><tr><th>નામ</th><th>મૂડી</th><th>ખર્ચ</th><th>નફો</th><th>કમિશન</th><th>કુલ હક</th><th>કાર સાથે જોડાયેલી ચુકવણી</th><th>બાકી</th></tr></thead>
+<tbody><tr><th class="name">Tiranga</th>
+<?php foreach ([$capital,$expense,$gain,$fee,$total] as $n): ?><td>₹<?= $money($n) ?></td><?php endforeach; ?>
+<td>—</td><td>—</td></tr></tbody>
+</table>
 </div>
 <?php endif; ?>
 <?php if ($repayments): ?>
